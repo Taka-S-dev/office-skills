@@ -7,10 +7,12 @@ description: >-
   without any proprietary or licensed skill. Use this whenever the user wants an office file
   changed in any way: replace text or names across a document or deck, update cells or
   formulas, add rows or a sheet, fill a template, fix a report, bump a fiscal year, rename a
-  company, insert a table or picture, append slides, or produce a new .xlsx/.docx/.pptx
-  deliverable. Also use for Japanese phrasing like "書き換えて", "更新して", "修正して", "差し替えて", "追記して",
-  "作って" when an office file is the target. Covers recalculating formulas and checking for
-  #REF! errors after an edit. For reading only, use office-read instead.
+  company, insert a table or picture, append, duplicate or delete slides, or produce a new
+  .xlsx/.docx/.pptx deliverable. Also use for Japanese phrasing like "書き換えて", "更新して",
+  "修正して", "差し替えて", "追記して", "作って" when an office file is the target. Covers recalculating
+  formulas and checking for #REF! errors after an edit, and checking a deck for text that
+  overflows its box or overlaps a picture (はみ出し, 重なり, かぶる). For reading only, use
+  office-read instead.
 ---
 
 # office-edit
@@ -56,6 +58,12 @@ rather than guessing.
    |---|---|
    | Replace text in Word (body, tables, header/footer, run-spanning) | `python <skill>/scripts/docx_replace.py file.docx --replace "旧=新" --dry-run` then without `--dry-run` |
    | Replace text in PowerPoint (slides, tables, groups, notes) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
+   | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
+   | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
+   | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
+   | PowerPoint: place a picture inside a shape's box or a box in cm, or swap a picture, proportions kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` |
+   | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
+   | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
    | Set cells or formulas in Excel | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
    | PDF: merge / split / extract pages / rotate | `python <skill>/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf`, `split a.pdf --at 4,9 --outdir parts/`, `extract a.pdf --pages 2,5-7 --out x.pdf` |
@@ -96,6 +104,13 @@ rather than guessing.
    formula) show up next to the intended ones. Then check:
    - the sheets / headings / slide count match the original plus your intended change,
    - for Excel, `recalc.py` reports no `#REF!` / `#DIV/0!` / `#NAME?`,
+   - for PowerPoint, `pptx_check.py` reports no problems. python-pptx never lays text out
+     again, so a longer sentence spills out of its box and over the picture below without any
+     error; this check is the only place it shows. Fix each problem (shorten the text, resize or
+     move the shape, `pptx_edit.py fit`) and run it again until the status is OK. Where
+     PowerPoint is installed it measures the text; elsewhere the heights are estimated, which
+     the report says. Look at the `--render` picture of every slide you changed and of every
+     "placed on top" item before saying the deck is done,
    - nothing you did not touch disappeared (charts, images, macros).
    Then tell the user what changed, cell by cell or pattern by pattern, and what you verified.
 
@@ -111,6 +126,8 @@ rather than guessing.
   `prs.slide_layouts`. Fill placeholders rather than drawing text boxes at coordinates.
   Building a polished deck from zero in python-pptx is slow; say so and keep the scope to
   "slides with title + bullets + one table/picture each" unless the user asks for more.
+  Place pictures with `pptx_edit.py picture --into` (proportions kept) rather than guessing
+  coordinates, and run `pptx_check.py` before handing the deck over.
 
 ## What to say to the user
 

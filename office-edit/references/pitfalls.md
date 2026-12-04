@@ -82,13 +82,10 @@ so de-duplicate by `cell._tc` when iterating.
 
 ## PowerPoint (python-pptx)
 
-**There is no "duplicate slide" API.** The usual workaround copies shapes' XML to a new slide
-created from the same layout; pictures and charts need their relationships copied too, which
-is fragile. For "make 5 slides like slide 3", prefer: ask the user for a template with the slide
-already duplicated, or generate from a layout and fill placeholders.
-
-**Deleting a slide:** also unofficial. `xml_slides = prs.slides._sldIdLst; xml_slides.remove(xml_slides[i])`
-leaves the slide part orphaned in the zip (file still opens). Acceptable for one-offs.
+**There is no "duplicate slide" or "delete slide" API.** Use `pptx_edit.py duplicate` / `delete`:
+the copy gets its own charts and SmartArt (a chart edited on one slide must not change on the
+other), shares pictures, and leaves speaker notes behind; a deleted slide's part leaves the
+file instead of staying orphaned in the zip, as removing only its `sldId` does.
 
 **Reading order ≠ shape order.** `slide.shapes` is z-order. Sort by `(top, left)` if you need
 to reason about layout.
@@ -99,9 +96,11 @@ but may not exist on "Title Only". Check `[(p.placeholder_format.idx, p.name) fo
 **Charts** can be edited via `chart.replace_data(CategoryChartData(...))`; text replace does
 not reach chart labels. SmartArt is not supported at all.
 
-**Fonts and autofit.** python-pptx does not shrink text to fit. Long replacements overflow the
-box. If a replacement is much longer than the original, check with a PDF render
-(`soffice --headless --convert-to pdf`) or warn the user.
+**Fonts and autofit.** python-pptx does not lay text out, so it never shrinks text or grows a
+box: a longer text spills out of its box and over whatever is below, and the file shows no sign
+of it. `shrink text on overflow` and `resize shape to fit text` in the XML only take effect
+when the text is next edited in PowerPoint. Run `pptx_check.py` after every change to a deck
+and fix what it lists (`pptx_edit.py fit` lowers the font size until the text fits).
 
 **Notes.** `slide.notes_slide` creates the notes slide on access if missing; harmless.
 

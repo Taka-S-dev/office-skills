@@ -18,7 +18,8 @@ officeskill/
 │   └── profiles/       組織固有の定型ファイルの知識を置く場所（配布時は空）
 ├── office-edit/        書く。置換、セル更新、再計算、PDF の結合・分割・しおり
 │   ├── SKILL.md
-│   ├── scripts/        docx_replace / pptx_replace / xlsx_set / recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
+│   ├── scripts/        docx_replace / pptx_replace / pptx_edit（スライドの複製・削除・移動、文字、画像）/ pptx_check（はみ出し・重なり）
+│   │                   / xlsx_set / recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
 │   └── references/pitfalls.md   ライブラリで壊れやすい点の一覧
 ├── tests/              smoke_test.py（全スクリプトの通し確認）
 ├── install.ps1 / install.sh
@@ -84,6 +85,8 @@ python office-read/scripts/unpack.py 添付資料.zip --out ./extracted         
 python office-read/scripts/unpack.py 添付.7z --out ./ --password-file ~/passwords.txt   # 候補を順に試す
 python office-edit/scripts/docx_replace.py 報告書.docx --replace "2025年度=2026年度" --dry-run
 python office-edit/scripts/recalc.py 売上.xlsx                       # 数式再計算と #REF! 検出
+python office-edit/scripts/pptx_edit.py 提案.pptx duplicate 3          # 3 枚目を複製（グラフも別物として複製）
+python office-edit/scripts/pptx_check.py 提案.pptx --render png/       # 枠からはみ出した文字、図との重なり、スライド外
 python office-edit/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf
 python office-edit/scripts/pdf_headings.py 仕様書.pdf --out toc.txt   # 全ページから章・節を拾ってしおり用リストに
 python office-edit/scripts/pdf_tool.py bookmarks 仕様書.pdf --set toc.txt --out 仕様書_bm.pdf

@@ -471,6 +471,39 @@ tbl = s2.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(4), Inches(1)).tabl
 tbl.cell(0, 0).text = "x"; tbl.cell(0, 1).text = "y"; tbl.cell(1, 0).text = "1"; tbl.cell(1, 1).text = "2"
 prs.save(out / "sample.pptx")
 
+# a deck for pptx_check / pptx_edit: text spilling over a picture, a label on a photo, text off
+# the slide, two lines of text drawn over each other, and a chart slide to copy
+from PIL import Image as _PILImage
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.enum.shapes import MSO_SHAPE
+_PILImage.new("RGB", (400, 200), (200, 80, 80)).save(out / "red.png")
+_PILImage.new("RGB", (300, 300), (40, 120, 200)).save(out / "blue.png")
+lp = Presentation()
+s = lp.slides.add_slide(lp.slide_layouts[5]); s.shapes.title.text = "売上の推移"
+tb = s.shapes.add_textbox(Inches(1), Inches(1.6), Inches(4), Inches(0.8)); tb.name = "Body"
+tb.text_frame.word_wrap = True; tb.text_frame.text = "長い説明文がここに入ります。" * 10
+pic = s.shapes.add_picture(str(out / "red.png"), Inches(1), Inches(3), Inches(4), Inches(2)); pic.name = "Chart"
+pic.click_action.hyperlink.address = "https://example.com/"
+s.notes_slide.notes_text_frame.text = "発表メモ"
+s = lp.slides.add_slide(lp.slide_layouts[6])
+s.shapes.add_picture(str(out / "red.png"), Inches(1), Inches(1), Inches(4), Inches(2)).name = "Photo"
+lb = s.shapes.add_textbox(Inches(1.2), Inches(1.2), Inches(1.5), Inches(0.5)); lb.name = "Label"; lb.text_frame.text = "ここ"
+bx = s.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(6), Inches(1), Inches(3), Inches(1)); bx.name = "Box"
+bx.text_frame.text = "手順1"
+s = lp.slides.add_slide(lp.slide_layouts[6])
+nt = s.shapes.add_textbox(Inches(9.2), Inches(1), Inches(3), Inches(0.5)); nt.name = "Note"
+nt.text_frame.word_wrap = False; nt.text_frame.text = "右にはみ出す注記の文"
+lt = s.shapes.add_textbox(Inches(1), Inches(3), Inches(3), Inches(0.6)); lt.name = "Left"; lt.text_frame.text = "左に置いた長い説明の文"
+rt = s.shapes.add_textbox(Inches(1.4), Inches(3.05), Inches(3), Inches(0.6)); rt.name = "Right"; rt.text_frame.text = "重なる右の文"
+fa = s.shapes.add_textbox(Inches(1), Inches(5), Inches(3), Inches(0.6)); fa.name = "Apart1"; fa.text_frame.text = "左の文"
+fb = s.shapes.add_textbox(Inches(2.5), Inches(5.2), Inches(3), Inches(0.6)); fb.name = "Apart2"; fb.text_frame.text = "右の文"
+s = lp.slides.add_slide(lp.slide_layouts[1]); s.shapes.title.text = "グラフ"
+cd = CategoryChartData(); cd.categories = ["1月", "2月"]; cd.add_series("売上", (1, 2))
+s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(5.2), Inches(2), Inches(4), Inches(3), cd)
+s.placeholders[1].text = "既存の本文"
+lp.save(out / "layout.pptx")
+
 # --- eml (mail kept in a folder, with an attachment) ---
 from email.message import EmailMessage
 for n, (subj, date, body) in enumerate([

@@ -68,6 +68,76 @@ def skill_frontmatter() -> None:
               err if meta is None else str(meta)[:300])
 
 
+def have_powerpoint() -> bool:
+    return os.name == "nt" and subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject PowerPoint.Application).Quit();'y'}catch{'n'}"],
+        capture_output=True, text=True).stdout.strip() == "y"
+
+
+def pptx_layout(d: Path) -> None:
+    """pptx_check finds what does not fit, overlaps or leaves the slide (estimated everywhere,
+    measured where PowerPoint is installed); pptx_edit's slide and shape edits keep a deck that
+    opens, and fit makes the overflowing text fit."""
+    chk, edit, deck = EDIT / "pptx_check.py", EDIT / "pptx_edit.py", d / "layout.pptx"
+    engines = ["estimate"] + (["office"] if have_powerpoint() else [])
+    for engine in engines:
+        o = run(chk, deck, "--engine", engine, expect_ok=False)
+        s1, s2, s3 = (o.split(f"## Slide {n}")[1].split("## Slide")[0] if f"## Slide {n}" in o else "" for n in (1, 2, 3))
+        check(f"pptx_check ({engine}): text spilling out of its box onto a picture",
+              'Text does not fit: "Body"' in s1 and 'runs over "Chart"' in s1, o)
+        check(f"pptx_check ({engine}): a label on a photo is listed to look at, a text box on a shape is fine",
+              "Placed on top (check it is meant): \"Label\"" in s2 and "Overlap" not in s2 and "Box" not in s2, o)
+        check(f"pptx_check ({engine}): text drawn over text and text past the slide's edge; frames alone are not",
+              'Overlap: "Left" (id 3) and "Right"' in s3 and 'Off the slide: "Note"' in s3 and "Apart" not in s3
+              and "## Slide 4" not in o and "3 problem(s) on 2 slide(s)" in o, o)
+    if "office" in engines:
+        o = run(chk, deck, "--slides", "1", "--render", d / "slides", expect_ok=False)
+        check("pptx_check --render writes the checked slides as pictures",
+              (d / "slides" / "slide-001.png").exists() and not (d / "slides" / "slide-002.png").exists(), o)
+
+    work = d / "edited.pptx"
+    o = run(edit, deck, "--out", work, "duplicate", "4")
+    o += run(edit, work, "--no-backup", "move", "5", "--to", "1")
+    o += run(edit, work, "--no-backup", "delete", "4")
+    names = zipfile.ZipFile(work).namelist()
+    slides = sorted(n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n))
+    charts = sorted(n for n in names if re.fullmatch(r"ppt/charts/chart\d+\.xml", n))
+    from pptx import Presentation
+    prs = Presentation(work)
+    titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in prs.slides]
+    check("pptx_edit duplicate / move / delete: the copy has its own chart, the deleted slide leaves the file",
+          titles == ["グラフ", "売上の推移", "", "グラフ"] and len(slides) == 4 and len(charts) == 2, o + str(titles) + str(names))
+    o = run(edit, work, "--no-backup", "text", "4", "--shape", "ph:1", "--text", "一つ目の要点\\n  下の段の説明\\n二つ目の要点")
+    md = run(READ, work)
+    check("pptx_edit text: one paragraph per line, two spaces of indent one level down",
+          "- 一つ目の要点\n  - 下の段の説明\n- 二つ目の要点" in md, o + md)
+    o = run(edit, work, "--no-backup", "picture", "2", d / "blue.png", "--replace", "Chart")
+    prs = Presentation(work)
+    pic = [sh for sh in prs.slides[1].shapes if sh.name == "Chart"]
+    # the old picture is still shown on another slide, so only this slide lets go of it
+    images = [r for r in prs.slides[1].part.rels.values() if r.reltype.endswith("/image")]
+    check("pptx_edit picture --replace keeps the name and the link, keeps proportions, lets go of the old picture",
+          len(pic) == 1 and pic[0].click_action.hyperlink.address == "https://example.com/"
+          and pic[0].width == pic[0].height and len(images) == 1, o + str([r.target_ref for r in images]))
+    o = run(edit, work, "--out", d / "tight.pptx", "fit", "2", "--shape", "Body", "--engine", "estimate")
+    check("pptx_edit fit says when the text cannot fit even at the smallest size", "still too long at 10 pt" in o, o)
+    o = run(edit, work, "--no-backup", "fit", "2", "--shape", "Body", "--engine", "estimate", "--min-size", "6")
+    o2 = run(chk, work, "--engine", "estimate", "--slides", "2", expect_ok=False)
+    check("pptx_edit fit shrinks the text until it fits its box", "**Status: OK**" in o2, o + o2)
+    o = run(edit, deck, "--out", d / "nope.pptx", "text", "1", "--shape", "Missing", "--text", "x", expect_ok=False)
+    check("pptx_edit names the shapes when --shape matches none", "matches 0 shape(s)" in o and "Body" in o, o)
+    if "office" in engines:
+        o = run(edit, deck, "--out", d / "fitted.pptx", "fit", "1", "--shape", "Body", "--min-size", "6")
+        o2 = run(chk, d / "fitted.pptx", "--slides", "1", expect_ok=False)
+        check("pptx_edit fit through PowerPoint, measured afterwards", "measured by PowerPoint" in o and "**Status: OK**" in o2, o + o2)
+        sys.path.insert(0, str(EDIT))
+        import _office
+        out, _ = _office.run("$ErrorActionPreference = 'Stop'\n$app = New-Object -ComObject PowerPoint.Application\n"
+                             "try { $p = $app.Presentations.Open($env:SRC, $true, $false, $false); 'SLIDES ' + $p.Slides.Count;"
+                             " $p.Close() } finally { $app.Quit() }", "POWERPNT", {"SRC": str(work)}, 120)
+        check("PowerPoint opens the edited deck", "SLIDES 4" in out, out)
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
@@ -741,6 +811,7 @@ def main() -> int:
         o = run(EDIT / "pptx_replace.py", pptx, "--replace", "発表者=スピーカー", "--no-backup")
         o2 = run(READ, pptx)
         check("pptx replace notes", "スピーカーノート" in o2, o + o2)
+        pptx_layout(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

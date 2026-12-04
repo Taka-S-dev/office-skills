@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Slide and shape edits python-pptx has no safe call for: list, duplicate, delete, move,
+set a shape's text, place a picture, shrink text to fit.
+
+Each command opens the deck, makes one change and saves (to --out, or in place after writing
+deck.pptx.bak). Run pptx_check.py on the result: it reports text that no longer fits and
+shapes that overlap.
+
+Shapes are picked with --shape: a shape id (as `list` and pptx_check print it), the exact
+shape name, "title", or "ph:N" for the placeholder with index N.
+
+Usage:
+    pptx_edit.py deck.pptx list [--slides 3]
+    pptx_edit.py deck.pptx duplicate 3 [--to 4]
+    pptx_edit.py deck.pptx delete 5,7
+    pptx_edit.py deck.pptx move 6 --to 2
+    pptx_edit.py deck.pptx text 3 --shape ph:1 --text "first point\n  a sub point\nsecond point"
+    pptx_edit.py deck.pptx text 3 --shape 4 --file lines.txt        # two spaces of indent = one level
+    pptx_edit.py deck.pptx picture 3 chart.png --into 5               # fit inside shape 5's box
+    pptx_edit.py deck.pptx picture 3 chart.png --box 2,4,12,7         # left,top,width,height in cm
+    pptx_edit.py deck.pptx picture 3 new.png --replace 6              # swap the picture, same box
+    pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]            # shrink text until it fits
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import re
+import shutil
+import sys
+from pathlib import Path
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows console defaults to cp932
+except AttributeError:
+    pass
+
+sys.path.insert(0, str(Path(__file__).parent))
+import _office  # noqa: E402
+
+EMU_CM = 360000
+EMU_PT = 12700
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_NS = {"a": _A, "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+
+# parts a slide owns: a copy of the slide gets its own copy of them (a chart edited on one
+# slide must not change on the other). Pictures, media, the layout and tags are shared.
+_OWNED = ("/chart", "/diagramData", "/diagramLayout", "/diagramQuickStyle", "/diagramColors",
+          "/diagramDrawing", "/oleObject", "/package", "/chartUserShapes", "/chartStyle", "/chartColorStyle")
+_NOT_COPIED = ("/notesSlide", "/comments")
+
+
+class EditError(Exception):
+    pass
+
+
+def slide_numbers(spec: str, count: int) -> list[int]:
+    out: list[int] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out += range(int(a), int(b) + 1)
+        elif part:
+            out.append(int(part))
+    for n in out:
+        if not 1 <= n <= count:
+            raise EditError(f"slide {n} does not exist (the deck has {count})")
+    return out
+
+
+def find_shape(slide, sel: str):
+    """A shape by id, exact name, "title" or "ph:N"; groups are searched too."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    def walk(shapes):
+        for sh in shapes:
+            yield sh
+            if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
+                yield from walk(sh.shapes)
+    shapes = list(walk(slide.shapes))
+    if sel == "title":
+        from pptx.enum.shapes import PP_PLACEHOLDER
+        # by type, not by name: "TITLE" is also part of SUBTITLE
+        hits = [sh for sh in shapes if sh.is_placeholder
+                and sh.placeholder_format.type in (PP_PLACEHOLDER.TITLE, PP_PLACEHOLDER.CENTER_TITLE)]
+    elif sel.startswith("ph:") and sel[3:].isdigit():
+        hits = [sh for sh in shapes if sh.is_placeholder and sh.placeholder_format.idx == int(sel[3:])]
+    elif sel.isdigit():
+        hits = [sh for sh in shapes if sh.shape_id == int(sel)]
+    else:
+        hits = [sh for sh in shapes if sh.name == sel]
+    if len(hits) != 1:
+        names = ", ".join(f"{sh.shape_id}:{sh.name}" for sh in shapes)
+        raise EditError(f"--shape {sel!r} matches {len(hits)} shape(s) on this slide; shapes: {names}")
+    return hits[0]
+
+
+# -- list --------------------------------------------------------------------------------------
+
+def cmd_list(prs, a) -> bool:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx_check import _kind
+    only = set(slide_numbers(a.slides, len(prs.slides))) if a.slides else None
+    print(f"{len(prs.slides)} slide(s), {prs.slide_width / EMU_CM:.2f} x {prs.slide_height / EMU_CM:.2f} cm")
+    for n, slide in enumerate(prs.slides, start=1):
+        if only and n not in only:
+            continue
+        print(f"\n## Slide {n} (layout: {slide.slide_layout.name})")
+
+        def walk(shapes, depth):
+            for sh in shapes:
+                ph = f" ph:{sh.placeholder_format.idx}" if sh.is_placeholder else ""
+                pos = (f"{sh.left / EMU_CM:.1f},{sh.top / EMU_CM:.1f} {sh.width / EMU_CM:.1f}x{sh.height / EMU_CM:.1f} cm"
+                       if sh.width is not None and sh.left is not None else "inherits its position")
+                text = sh.text_frame.text.replace("\n", " / ")[:50] if sh.has_text_frame else ""
+                kind = "group" if sh.shape_type == MSO_SHAPE_TYPE.GROUP else _kind(sh)
+                print(f"{'  ' * depth}- {sh.shape_id} {sh.name!r} [{kind}{ph}] "
+                      f"{pos}" + (f" — {text}" if text else ""))
+                if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    walk(sh.shapes, depth + 1)
+        walk(slide.shapes, 0)
+    return False
+
+
+# -- duplicate / delete / move -----------------------------------------------------------------
+
+def _set_rel(part, rId: str, reltype: str, target, external: bool) -> None:
+    """A relationship under a given rId, so the copied XML that names it stays valid."""
+    from pptx.opc.constants import RELATIONSHIP_TARGET_MODE as RTM
+    from pptx.opc.package import _Relationship
+    rels = part.rels
+    rels._rels[rId] = _Relationship(rels._base_uri, rId, reltype, RTM.EXTERNAL if external else RTM.INTERNAL, target)
+    rels.__dict__.pop("_rels_by_reltype", None)          # a cached index of the old set
+
+
+def _copy_part(part, package, done: dict):
+    """A new part with the same content and its own copies of the parts it owns."""
+    if id(part) in done:
+        return done[id(part)]
+    tmpl = re.sub(r"\d*(\.\w+)$", r"%d\1", str(part.partname))
+    new = type(part).load(package.next_partname(tmpl), part.content_type, package, part.blob)
+    done[id(part)] = new
+    for rId, rel in list(part.rels.items()):
+        if rel.is_external:
+            _set_rel(new, rId, rel.reltype, rel.target_ref, True)
+        elif rel.reltype.endswith(_OWNED) or "embed" in rel.reltype.lower():
+            _set_rel(new, rId, rel.reltype, _copy_part(rel.target_part, package, done), False)
+        else:
+            _set_rel(new, rId, rel.reltype, rel.target_part, False)
+    return new
+
+
+def cmd_duplicate(prs, a) -> bool:
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    src = prs.slides[n - 1]
+    new = prs.slides.add_slide(src.slide_layout)
+    part = new.part
+    part._element = copy.deepcopy(src.part._element)
+    part.__dict__.pop("slide", None)   # the Slide object made earlier still holds the old XML
+    part.rels._rels.clear()
+    done: dict = {}
+    for rId, rel in list(src.part.rels.items()):
+        if rel.reltype.endswith(_NOT_COPIED):
+            continue
+        if rel.is_external:
+            _set_rel(part, rId, rel.reltype, rel.target_ref, True)
+        elif rel.reltype.endswith(_OWNED):
+            _set_rel(part, rId, rel.reltype, _copy_part(rel.target_part, prs.part.package, done), False)
+        else:
+            _set_rel(part, rId, rel.reltype, rel.target_part, False)
+    to = a.to or n + 1
+    _move(prs, len(prs.slides), to)
+    print(f"[pptx_edit] slide {n} copied to slide {to} (speaker notes and comments are not copied)")
+    return True
+
+
+def _move(prs, n: int, to: int) -> None:
+    lst = prs.slides._sldIdLst
+    ids = list(lst)
+    if not 1 <= to <= len(ids):
+        raise EditError(f"--to {to} is outside 1..{len(ids)}")
+    el = ids[n - 1]
+    lst.remove(el)
+    lst.insert(to - 1, el)
+
+
+def cmd_move(prs, a) -> bool:
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    _move(prs, n, a.to)
+    print(f"[pptx_edit] slide {n} is now slide {a.to}")
+    return True
+
+
+def cmd_delete(prs, a) -> bool:
+    nums = sorted(set(slide_numbers(a.slides, len(prs.slides))), reverse=True)
+    if len(nums) >= len(prs.slides):
+        raise EditError("that would delete every slide")
+    lst = prs.slides._sldIdLst
+    rid = "{%s}id" % _NS["r"]
+    for n in nums:
+        el = list(lst)[n - 1]
+        lst.remove(el)
+        # dropping the relationship drops the slide part (and its notes) from the saved file
+        prs.part.drop_rel(el.get(rid))
+    print(f"[pptx_edit] deleted slide(s) {', '.join(map(str, sorted(nums)))}")
+    return True
+
+
+# -- text ------------------------------------------------------------------------------------
+
+def _lines(a) -> list[tuple[int, str]]:
+    raw = Path(a.text_file).read_text(encoding="utf-8") if a.text_file else a.text.replace("\\n", "\n")
+    out = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        expanded = line.replace("\t", "  ")
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        out.append((min(indent // 2, 8), expanded.strip()))
+    if not out:
+        raise EditError("no text given")
+    return out
+
+
+def cmd_text(prs, a) -> bool:
+    """Replace a shape's text, one paragraph per line. Each new paragraph copies the formatting
+    of the first existing paragraph at its level (else the first paragraph), so fonts, colours
+    and bullets stay the template's."""
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    sh = find_shape(prs.slides[n - 1], a.shape)
+    if not sh.has_text_frame:
+        raise EditError(f"shape {sh.shape_id} {sh.name!r} holds no text")
+    txbody = sh.text_frame._txBody
+    old = txbody.findall("a:p", _NS)
+    by_level: dict[int, object] = {}
+    for p in old:
+        ppr = p.find("a:pPr", _NS)
+        by_level.setdefault(int(ppr.get("lvl", 0)) if ppr is not None else 0, p)
+    first = old[0] if old else None
+    for p in old:
+        txbody.remove(p)
+    for level, text in _lines(a):
+        tmpl = by_level.get(level, first)
+        p = copy.deepcopy(tmpl) if tmpl is not None else txbody.makeelement(f"{{{_A}}}p", {})
+        runs = p.findall("a:r", _NS)
+        rpr = copy.deepcopy(runs[0].find("a:rPr", _NS)) if runs and runs[0].find("a:rPr", _NS) is not None else None
+        for child in list(p):
+            if child.tag != f"{{{_A}}}pPr" and child.tag != f"{{{_A}}}endParaRPr":
+                p.remove(child)
+        r = p.makeelement(f"{{{_A}}}r", {})
+        if rpr is not None:
+            r.append(rpr)
+        t = r.makeelement(f"{{{_A}}}t", {})
+        t.text = text
+        r.append(t)
+        end = p.find("a:endParaRPr", _NS)
+        if end is not None:
+            end.addprevious(r)
+        else:
+            p.append(r)
+        ppr = p.find("a:pPr", _NS)
+        if level or (ppr is not None and ppr.get("lvl")):
+            if ppr is None:
+                ppr = p.makeelement(f"{{{_A}}}pPr", {})
+                p.insert(0, ppr)
+            if level:
+                ppr.set("lvl", str(level))
+            else:
+                ppr.attrib.pop("lvl", None)
+        txbody.append(p)
+    print(f"[pptx_edit] slide {n}, shape {sh.shape_id} {sh.name!r}: {len(_lines(a))} paragraph(s) written")
+    return True
+
+
+# -- picture ---------------------------------------------------------------------------------
+
+def _fit(img: Path, l: int, t: int, w: int, h: int) -> tuple[int, int, int, int]:
+    """The largest box of the picture's proportions inside l,t,w,h, centred."""
+    from PIL import Image
+    with Image.open(img) as im:
+        pw, ph = im.size
+    scale = min(w / pw, h / ph)
+    nw, nh = int(pw * scale), int(ph * scale)
+    return l + (w - nw) // 2, t + (h - nh) // 2, nw, nh
+
+
+def cmd_picture(prs, a) -> bool:
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    slide = prs.slides[n - 1]
+    img = Path(a.image)
+    if not img.exists():
+        raise EditError(f"picture not found: {img}")
+    old = None
+    if a.box:
+        vals = [float(x) for x in a.box.split(",")]
+        if len(vals) != 4:
+            raise EditError("--box wants left,top,width,height in cm")
+        l, t, w, h = (int(v * EMU_CM) for v in vals)
+    else:
+        target = find_shape(slide, a.into or a.replace)
+        l, t, w, h = target.left, target.top, target.width, target.height
+        if a.replace:
+            if target._element.tag.rsplit("}", 1)[-1] != "pic":
+                raise EditError(f"--replace wants a picture; shape {target.shape_id} is not one")
+            old = target
+        elif target.is_placeholder and not (target.has_text_frame and target.text_frame.text.strip()):
+            old = target           # an empty placeholder makes room for the picture
+    fl, ft, fw, fh = _fit(img, l, t, w, h)
+    pic = slide.shapes.add_picture(str(img), fl, ft, fw, fh)
+    if old is not None:
+        if a.replace:
+            # the same shape to the reader: its name, alt text and click action carry over
+            src_nv, dst_nv = old._element.find(".//p:cNvPr", _NS), pic._element.find(".//p:cNvPr", _NS)
+            for k in ("name", "descr", "title"):
+                if src_nv.get(k) is not None:
+                    dst_nv.set(k, src_nv.get(k))
+            for child in src_nv:
+                dst_nv.append(copy.deepcopy(child))
+        old_blip = old._element.find(".//a:blip", _NS)
+        old._element.addprevious(pic._element)          # keep its place in the stacking order
+        old._element.getparent().remove(old._element)
+        rid = old_blip.get("{%s}embed" % _NS["r"]) if old_blip is not None else None
+        # the old picture's file leaves the deck unless another shape still shows it
+        if rid and f'"{rid}"' not in slide.part.blob.decode("utf-8"):
+            slide.part.rels.pop(rid)
+    print(f"[pptx_edit] slide {n}: picture {img.name} placed at "
+          f"{fl / EMU_CM:.1f},{ft / EMU_CM:.1f} cm, {fw / EMU_CM:.1f} x {fh / EMU_CM:.1f} cm (proportions kept)")
+    return True
+
+
+# -- fit -------------------------------------------------------------------------------------
+
+_FIT_PS = r"""
+$ErrorActionPreference = 'Stop'
+$app = New-Object -ComObject PowerPoint.Application
+$p = $null
+try {
+  $p = $app.Presentations.Open($env:OFFICE_SRC, $false, $false, $false)
+  $sh = $null
+  function Find($shapes) { foreach ($s in $shapes) { if ($s.Id -eq [int]$env:OFFICE_ID) { return $s }; if ($s.Type -eq 6) { $r = Find $s.GroupItems; if ($r) { return $r } } } }
+  $sh = Find $p.Slides([int]$env:OFFICE_SLIDE).Shapes
+  $tf = $sh.TextFrame2
+  $min = [double]$env:OFFICE_MIN
+  $room = $sh.Height - $tf.MarginTop - $tf.MarginBottom
+  $tf.AutoSize = 0
+  for ($k = 0; $k -lt 40 -and $tf.TextRange.BoundHeight -gt $room + 1; $k++) {
+    $done = $true
+    foreach ($run in $tf.TextRange.Runs()) { if ($run.Font.Size -gt $min) { $run.Font.Size = [math]::Max($min, $run.Font.Size - 1); $done = $false } }
+    if ($done) { break }
+  }
+  'FIT ' + $tf.TextRange.BoundHeight + ' ' + $room
+  $p.SaveAs($env:OFFICE_OUT)
+} finally {
+  if ($p) { $p.Close() }
+  $app.Quit()
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app)
+}
+"""
+
+
+def fit_with_powerpoint(src: Path, out: Path, slide: int, shape_id: int, min_size: float) -> str:
+    """PowerPoint lowers each run's size a point at a time until the text fits (or every run
+    is at min_size) and saves; '' on success, else the reason."""
+    env = {"OFFICE_SRC": str(src.resolve()), "OFFICE_OUT": str(out.resolve()), "OFFICE_SLIDE": str(slide),
+           "OFFICE_ID": str(shape_id), "OFFICE_MIN": str(min_size)}
+    text, timed_out = _office.run(_FIT_PS, "POWERPNT", env)
+    if timed_out:
+        return "PowerPoint did not answer in time; it was stopped"
+    m = re.search(r"^FIT (\S+) (\S+)", text, re.M)
+    if not m or not out.exists():
+        err = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return "PowerPoint could not fit the text: " + (err[0][:200] if err else "no output")
+    need, room = float(m[1]), float(m[2])
+    print(f"[pptx_edit] text now needs {need:.0f} pt of {room:.0f} pt (measured by PowerPoint)"
+          + ("" if need <= room + 1 else f"; still too long at {min_size:g} pt: shorten the text or enlarge the box"))
+    return ""
+
+
+def fit_by_estimate(prs, n: int, sh, min_size: float) -> None:
+    import pptx_check as pc
+    item = pc.Item(n, sh.shape_id, sh.name, "text",
+                   pc.Box(sh.left / EMU_PT, sh.top / EMU_PT, sh.width / EMU_PT, sh.height / EMU_PT))
+    item._shape = sh
+    for _ in range(40):
+        pc.estimate(item)
+        if item.need_h <= item.room_h:
+            break
+        changed = False
+        for p in sh.text_frame.paragraphs:
+            for r in p.runs:
+                size = (r.font.size.pt if r.font.size else None) or pc._style_size(sh, p.level) or 18.0
+                if size > min_size:
+                    from pptx.util import Pt
+                    r.font.size = Pt(max(min_size, size - 1))
+                    changed = True
+        if not changed:
+            break
+    body = sh.text_frame._txBody.find("a:bodyPr", _NS)
+    for el in body.findall("a:spAutoFit", _NS) + body.findall("a:normAutofit", _NS):
+        body.remove(el)
+    print(f"[pptx_edit] text now needs about {item.need_h:.0f} pt of {item.room_h:.0f} pt (estimated, no PowerPoint)"
+          + ("" if item.need_h <= item.room_h else f"; still too long at {min_size:g} pt: shorten the text or enlarge the box"))
+
+
+# -- main ------------------------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file", type=Path)
+    ap.add_argument("--out", type=Path, help="write here instead of changing the file in place")
+    ap.add_argument("--no-backup", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list", help="slides, layouts and shapes with ids and positions")
+    p.add_argument("--slides")
+    p = sub.add_parser("duplicate", help="copy a slide (pictures, charts and SmartArt included)")
+    p.add_argument("slide", type=int)
+    p.add_argument("--to", type=int, help="position of the copy (default: right after it)")
+    p = sub.add_parser("delete", help="delete slides, e.g. 5 or 5,7-8")
+    p.add_argument("slides")
+    p = sub.add_parser("move", help="move a slide to another position")
+    p.add_argument("slide", type=int)
+    p.add_argument("--to", type=int, required=True)
+    p = sub.add_parser("text", help="replace a shape's text, keeping the template's formatting")
+    p.add_argument("slide", type=int)
+    p.add_argument("--shape", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--text", help=r"lines separated by \n; two leading spaces per bullet level")
+    g.add_argument("--file", dest="text_file", help="UTF-8 text file, one paragraph per line")
+    p = sub.add_parser("picture", help="place a picture, proportions kept")
+    p.add_argument("slide", type=int)
+    p.add_argument("image")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--into", help="fit inside this shape's box (an empty placeholder is replaced)")
+    g.add_argument("--box", help="left,top,width,height in cm")
+    g.add_argument("--replace", help="swap this picture for the new one, inside the same box")
+    p = sub.add_parser("fit", help="shrink a shape's text until it fits its box")
+    p.add_argument("slide", type=int)
+    p.add_argument("--shape", required=True)
+    p.add_argument("--min-size", type=float, default=10.0, help="never below this size in pt (default 10)")
+    p.add_argument("--engine", choices=["auto", "office", "estimate"], default="auto")
+    a = ap.parse_args(argv)
+
+    if not a.file.exists():
+        sys.exit(f"[pptx_edit] file not found: {a.file}")
+    from pptx import Presentation
+    prs = Presentation(a.file)
+    target = a.out or a.file
+    try:
+        if a.cmd == "fit":
+            (n,) = slide_numbers(str(a.slide), len(prs.slides))
+            sh = find_shape(prs.slides[n - 1], a.shape)
+            if not sh.has_text_frame:
+                raise EditError(f"shape {sh.shape_id} holds no text")
+            if a.engine != "estimate" and _office.available():
+                _backup(a, target)
+                why = fit_with_powerpoint(a.file, target, n, sh.shape_id, a.min_size)
+                if not why:
+                    print(f"[pptx_edit] wrote {target}; check it with pptx_check.py")
+                    return 0
+                print(f"[pptx_edit] {why}; estimating instead")
+            fit_by_estimate(prs, n, sh, a.min_size)
+            changed = True
+        else:
+            changed = {"list": cmd_list, "duplicate": cmd_duplicate, "delete": cmd_delete, "move": cmd_move,
+                       "text": cmd_text, "picture": cmd_picture}[a.cmd](prs, a)
+    except EditError as e:
+        sys.exit(f"[pptx_edit] {e}")
+    if not changed:
+        return 0
+    _backup(a, target)
+    prs.save(target)
+    print(f"[pptx_edit] wrote {target}; check it with pptx_check.py")
+    return 0
+
+
+def _backup(a, target: Path) -> None:
+    if target.resolve() == a.file.resolve() and not a.no_backup:
+        bak = a.file.with_suffix(a.file.suffix + ".bak")
+        if not bak.exists() or bak.stat().st_mtime < a.file.stat().st_mtime:
+            shutil.copyfile(a.file, bak)
+            print(f"[pptx_edit] backup: {bak}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""Find text that does not fit its box, shapes that overlap, and shapes off the slide in a .pptx.
+
+Run it after every edit of a deck: python-pptx never re-lays out text, so a longer sentence
+spills out of its box and over the picture below without any error.
+
+With PowerPoint (Windows), PowerPoint lays the text out and reports where it really ends, so a
+"does not fit" is measured. Without it the text height is estimated from the font size and
+the characters, and the report says so.
+
+Usage:
+    pptx_check.py deck.pptx
+    pptx_check.py deck.pptx --slides 3,5-7
+    pptx_check.py deck.pptx --render out/          # also slide-001.png ... to look at (PowerPoint)
+    pptx_check.py deck.pptx --engine estimate      # no PowerPoint, even where it exists
+    pptx_check.py deck.pptx --json
+
+Exit code 0 when nothing is wrong, 1 when something does not fit, overlaps or leaves the slide.
+"Placed on top" items (a label on a photo, a picture inset in another) are listed to look at
+but do not count as problems.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows console defaults to cp932
+except AttributeError:
+    pass
+
+sys.path.insert(0, str(Path(__file__).parent))
+import _office  # noqa: E402
+
+EMU_PT = 12700
+TOUCH_PT = 2.0          # overlaps thinner than this are edges that touch, not overlaps
+FIT_TOL_PT = 1.5        # measured text may exceed its box by this much (rounding)
+EST_TOL = 0.10          # an estimate must be this much over before it is reported
+
+_NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+       "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
+
+
+@dataclass
+class Box:
+    l: float
+    t: float
+    w: float
+    h: float
+
+    @property
+    def r(self) -> float:
+        return self.l + self.w
+
+    @property
+    def b(self) -> float:
+        return self.t + self.h
+
+    def union(self, o: "Box") -> "Box":
+        l, t = min(self.l, o.l), min(self.t, o.t)
+        return Box(l, t, max(self.r, o.r) - l, max(self.b, o.b) - t)
+
+    def inter(self, o: "Box") -> tuple[float, float]:
+        return min(self.r, o.r) - max(self.l, o.l), min(self.b, o.b) - max(self.t, o.t)
+
+    def contains(self, o: "Box", tol: float = 1.0) -> bool:
+        return (o.l >= self.l - tol and o.t >= self.t - tol and o.r <= self.r + tol and o.b <= self.b + tol)
+
+
+@dataclass
+class Item:
+    slide: int
+    id: int
+    name: str
+    kind: str                 # text, picture, table, chart, graphic, plain (no text), line
+    box: Box                  # in points
+    text: str = ""
+    text_box: Box | None = None   # where the laid-out text really is (measured or estimated)
+    need_h: float = 0.0       # height the text needs
+    room_h: float = 0.0       # height the box gives it
+    autosize: str = ""        # "", "shape" (box grows), "shrink" (text shrinks)
+    estimated: bool = False
+    group: int = 0            # id of the group it belongs to, 0 when none
+    frame: bool = True        # the box itself is drawn (a fill or an outline), not only its text
+
+    @property
+    def extent(self) -> Box:
+        return self.box.union(self.text_box) if self.text_box else self.box
+
+    @property
+    def ink(self) -> Box:
+        """What is drawn: a text box without fill or outline shows only its text."""
+        if self.kind == "text" and not self.frame and self.text_box:
+            return self.text_box
+        return self.extent
+
+    def label(self) -> str:
+        name = re.sub(r"[\r\n\t`|]", " ", self.name)[:60]
+        return f'"{name}" (id {self.id})'
+
+
+@dataclass
+class Report:
+    engine: str
+    slides: int
+    width: float
+    height: float
+    problems: dict[int, list[str]] = field(default_factory=dict)
+    on_top: dict[int, list[str]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    renders: list[str] = field(default_factory=list)
+
+
+def parse_slides(spec: str | None) -> set[int] | None:
+    if not spec:
+        return None
+    out: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out.update(range(int(a), int(b) + 1))
+        elif part:
+            out.add(int(part))
+    return out
+
+
+# -- shapes as python-pptx sees them ----------------------------------------------------------
+
+def _kind(sh) -> str:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    el = sh._element
+    tag = el.tag.rsplit("}", 1)[-1]
+    if tag == "cxnSp":
+        return "line"
+    if getattr(sh, "is_placeholder", False) and not (sh.has_text_frame and sh.text_frame.text.strip()) \
+            and tag == "sp":
+        return "plain"           # an empty placeholder shows nothing in the show
+    if tag == "pic" or sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
+        return "picture"
+    if getattr(sh, "has_table", False) and sh.has_table:
+        return "table"
+    if getattr(sh, "has_chart", False) and sh.has_chart:
+        return "chart"
+    if tag == "graphicFrame":
+        return "graphic"         # SmartArt, an embedded object
+    if sh.has_text_frame and sh.text_frame.text.strip():
+        return "text"
+    if tag == "sp":
+        geom = el.find(".//a:prstGeom", _NS)
+        if geom is not None and geom.get("prst") in ("line", "straightConnector1"):
+            return "line"
+    return "plain"
+
+
+def _frame_drawn(sh) -> bool:
+    """Whether a shape's box shows: a fill, an outline, or a theme style that gives one. A text
+    box or a placeholder without them shows only its text."""
+    el = sh._element
+    if el.tag.rsplit("}", 1)[-1] != "sp":
+        return True
+    sppr = el.find("p:spPr", _NS)
+    if sppr is not None:
+        for f in ("a:solidFill", "a:gradFill", "a:pattFill", "a:blipFill"):
+            if sppr.find(f, _NS) is not None:
+                return True
+        ln = sppr.find("a:ln", _NS)
+        if ln is not None and ln.find("a:noFill", _NS) is None and len(ln):
+            return True
+        if sppr.find("a:noFill", _NS) is not None and (ln is None or ln.find("a:noFill", _NS) is not None):
+            return False
+    return el.find("p:style", _NS) is not None
+
+
+def _hidden(sh) -> bool:
+    nv = sh._element.find(".//p:cNvPr", _NS)
+    return nv is not None and nv.get("hidden") in ("1", "true")
+
+
+def collect(slide, n: int) -> list[Item]:
+    """Every shape of a slide with its box on the slide, groups opened (child coordinates are
+    mapped through the group's transform)."""
+    out: list[Item] = []
+
+    def walk(shapes, tf, group_id):
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        for sh in shapes:
+            if _hidden(sh):
+                continue
+            if sh.left is None or sh.width is None:
+                continue
+            l, t = tf(sh.left, sh.top)
+            r, b = tf(sh.left + sh.width, sh.top + sh.height)
+            box = Box(l / EMU_PT, t / EMU_PT, (r - l) / EMU_PT, (b - t) / EMU_PT)
+            if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
+                x = sh._element.grpSpPr.find("a:xfrm", _NS)
+                off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
+                coff, cext = x.find("a:chOff", _NS), x.find("a:chExt", _NS)
+                ox, oy, ex, ey = int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))
+                cx, cy = int(coff.get("x")), int(coff.get("y"))
+                cw, ch = int(cext.get("cx")) or 1, int(cext.get("cy")) or 1
+
+                def child(x_, y_, tf=tf, ox=ox, oy=oy, ex=ex, ey=ey, cx=cx, cy=cy, cw=cw, ch=ch):
+                    return tf(ox + (x_ - cx) * ex / cw, oy + (y_ - cy) * ey / ch)
+                walk(sh.shapes, child, group_id or sh.shape_id)
+                continue
+            text = sh.text_frame.text if sh.has_text_frame else ""
+            out.append(Item(n, sh.shape_id, sh.name or "", _kind(sh), box, text=text, group=group_id,
+                            frame=_frame_drawn(sh)))
+            out[-1]._shape = sh
+    walk(slide.shapes, lambda x, y: (x, y), 0)
+    return out
+
+
+# -- measuring the text: PowerPoint ------------------------------------------------------------
+
+_MEASURE_PS = r"""
+$ErrorActionPreference = 'Stop'
+$app = New-Object -ComObject PowerPoint.Application
+$p = $null
+try {
+  $p = $app.Presentations.Open($env:OFFICE_SRC, $true, $false, $false)
+  'P ' + (@{ w = $p.PageSetup.SlideWidth; h = $p.PageSetup.SlideHeight } | ConvertTo-Json -Compress)
+  $want = @{}
+  foreach ($n in ($env:OFFICE_SLIDES -split ',')) { if ($n) { $want[[int]$n] = 1 } }
+  function Emit($n, $sh) {
+    $o = [ordered]@{ s = $n; id = $sh.Id; l = $sh.Left; t = $sh.Top; w = $sh.Width; h = $sh.Height }
+    if ($sh.HasTable) {
+      $sum = 0; foreach ($row in $sh.Table.Rows) { $sum += $row.Height }; $o.th = $sum
+    } elseif ($sh.HasTextFrame -and $sh.TextFrame2.HasText) {
+      $tf = $sh.TextFrame2; $r = $tf.TextRange
+      $o.tl = $r.BoundLeft; $o.tt = $r.BoundTop; $o.tw = $r.BoundWidth; $o.th = $r.BoundHeight
+      $o.mt = $tf.MarginTop; $o.mb = $tf.MarginBottom; $o.ml = $tf.MarginLeft; $o.mr = $tf.MarginRight
+      $o.auto = $tf.AutoSize; $o.wrap = $tf.WordWrap
+    }
+    'J ' + ($o | ConvertTo-Json -Compress)
+    if ($sh.Type -eq 6) { foreach ($c in $sh.GroupItems) { Emit $n $c } }
+  }
+  $i = 0
+  foreach ($s in $p.Slides) {
+    $i++
+    if ($want.Count -and -not $want.ContainsKey($i)) { continue }
+    foreach ($sh in $s.Shapes) { Emit $i $sh }
+    if ($env:OFFICE_PNG) {
+      $w = 1280; $h = [int](1280 * $p.PageSetup.SlideHeight / $p.PageSetup.SlideWidth)
+      $png = Join-Path $env:OFFICE_PNG ('slide-{0:D3}.png' -f $i)
+      $s.Export($png, 'PNG', $w, $h); 'R ' + $png
+    }
+  }
+} finally {
+  if ($p) { $p.Close() }
+  $app.Quit()
+  [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app)
+}
+"""
+
+
+def measure_powerpoint(src: Path, slides: set[int] | None, render: Path | None):
+    """{(slide, id): measured dict}, (width, height), rendered PNGs; None when PowerPoint
+    could not be used (the reason second)."""
+    env = {"OFFICE_SRC": str(src.resolve()), "OFFICE_SLIDES": ",".join(map(str, sorted(slides or []))),
+           "OFFICE_PNG": str(render.resolve()) if render else ""}
+    out, timed_out = _office.run(_MEASURE_PS, "POWERPNT", env)
+    if timed_out:
+        return None, "PowerPoint did not answer in time (a hidden dialog?); it was stopped"
+    shapes, size, pngs = {}, None, []
+    for line in out.splitlines():
+        if line.startswith("J "):
+            d = json.loads(line[2:])
+            shapes[(int(d["s"]), int(d["id"]))] = d
+        elif line.startswith("P "):
+            d = json.loads(line[2:])
+            size = (float(d["w"]), float(d["h"]))
+        elif line.startswith("R "):
+            pngs.append(line[2:].strip())
+    if size is None:
+        err = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        return None, "PowerPoint could not open the file: " + (err[0][:200] if err else "no output")
+    return (shapes, size, pngs), ""
+
+
+def apply_measured(items: list[Item], m: dict) -> None:
+    for it in items:
+        d = m.get((it.slide, it.id))
+        if not d:
+            continue
+        it.box = Box(float(d["l"]), float(d["t"]), float(d["w"]), float(d["h"]))
+        if it.kind == "table" and "th" in d:
+            it.need_h, it.room_h = float(d["th"]), it.box.h
+            it.text_box = Box(it.box.l, it.box.t, it.box.w, float(d["th"]))
+        elif "th" in d and it.kind == "text":
+            it.text_box = Box(float(d["tl"]), float(d["tt"]), float(d["tw"]), float(d["th"]))
+            it.need_h = float(d["th"])
+            it.room_h = it.box.h - float(d.get("mt", 0)) - float(d.get("mb", 0))
+            it.autosize = {1: "shape", 2: "shrink"}.get(int(d.get("auto") or 0), "")
+
+
+# -- measuring the text: estimate --------------------------------------------------------------
+
+def _sz(el) -> float | None:
+    """Font size in points set on a run/paragraph property element, if any."""
+    if el is not None and el.get("sz"):
+        return int(el.get("sz")) / 100
+    return None
+
+
+def _style_size(sh, level: int) -> float | None:
+    """The size a placeholder or text box inherits: its own list style, then the layout's and
+    the master's placeholder of the same kind, then the master's title/body/other text style."""
+    lvl = f"a:lvl{level + 1}pPr/a:defRPr"
+    own = sh._element.find(f".//p:txBody/a:lstStyle/{lvl}", _NS)
+    if _sz(own):
+        return _sz(own)
+    if not getattr(sh, "is_placeholder", False):
+        return None
+    try:
+        layout_ph = sh._base_placeholder
+    except Exception:
+        layout_ph = None
+    seen = 0
+    while layout_ph is not None and seen < 3:
+        e = layout_ph._element.find(f".//p:txBody/a:lstStyle/{lvl}", _NS)
+        if _sz(e):
+            return _sz(e)
+        try:
+            layout_ph = layout_ph._base_placeholder
+        except Exception:
+            layout_ph = None
+        seen += 1
+    try:
+        master = sh.part.slide.slide_layout.slide_master
+    except Exception:
+        return None
+    ph_type = str(sh.placeholder_format.type)
+    style = "titleStyle" if "TITLE" in ph_type else "bodyStyle" if ("BODY" in ph_type or "OBJECT" in ph_type) else "otherStyle"
+    e = master._element.find(f"p:txStyles/p:{style}/{lvl}", _NS)
+    return _sz(e)
+
+
+def _char_w(c: str) -> float:
+    if c == " ":
+        return 0.3
+    return 1.0 if unicodedata.east_asian_width(c) in ("W", "F") else 0.55
+
+
+def estimate(it: Item) -> None:
+    """Height the text needs, from the font size (run, paragraph, inherited style, else 18 pt),
+    the characters (full width 1 em, others about 0.55 em) and the box's insets."""
+    sh = getattr(it, "_shape", None)
+    if sh is None or it.kind != "text":
+        return
+    tf = sh.text_frame
+    body = tf._txBody.find("a:bodyPr", _NS)
+    ins = {k: int(body.get(k)) / EMU_PT if body is not None and body.get(k) else d
+           for k, d in (("lIns", 7.2), ("rIns", 7.2), ("tIns", 3.6), ("bIns", 3.6))}
+    scale = 1.0
+    norm = body.find("a:normAutofit", _NS) if body is not None else None
+    if norm is not None and norm.get("fontScale"):
+        scale = int(norm.get("fontScale")) / 100000
+    wrap = body is None or body.get("wrap") != "none"
+    width = max(it.box.w - ins["lIns"] - ins["rIns"], 1.0)
+    need, used = 0.0, 0.0
+    for p in tf.paragraphs:
+        size = None
+        for r in p.runs:
+            size = size or _sz(r._r.find("a:rPr", _NS))
+        size = size or _sz(p._p.find("a:pPr/a:defRPr", _NS)) or _style_size(sh, p.level) or 18.0
+        size *= scale
+        mar = p._p.find("a:pPr", _NS)
+        indent = int(mar.get("marL")) / EMU_PT if mar is not None and mar.get("marL") else 0.0
+        line_w = max(width - indent, size)
+        lines, x = 1, 0.0
+        for c in p.text:
+            if c in "\v\n":
+                lines, x = lines + 1, 0.0
+                continue
+            cw = _char_w(c) * size
+            if wrap and x + cw > line_w and x > 0:
+                used, lines, x = max(used, x), lines + 1, 0.0
+            x += cw
+        used = max(used, x + indent)
+        spc = p._p.find("a:pPr/a:lnSpc/a:spcPct", _NS)
+        factor = int(spc.get("val")) / 100000 if spc is not None else 1.0
+        need += lines * size * 1.2 * factor
+    it.need_h = need
+    it.room_h = it.box.h - ins["tIns"] - ins["bIns"]
+    it.estimated = True
+    anchor = body.get("anchor") if body is not None else None
+    top = it.box.t + ins["tIns"]
+    if anchor == "ctr":
+        top = it.box.t + it.box.h / 2 - need / 2
+    elif anchor == "b":
+        top = it.box.b - ins["bIns"] - need
+    align = tf.paragraphs[0]._p.find("a:pPr", _NS) if tf.paragraphs else None
+    algn = align.get("algn") if align is not None else None
+    used = min(used, width) if wrap else used
+    left = it.box.l + ins["lIns"] + {"ctr": (width - used) / 2, "r": width - used}.get(algn, 0)
+    it.text_box = Box(left, top, used, need)
+    if body is not None and body.find("a:spAutoFit", _NS) is not None:
+        it.autosize = "shape"
+    elif norm is not None:
+        it.autosize = "shrink"
+
+
+# -- judging -----------------------------------------------------------------------------------
+
+CONTENT = ("text", "picture", "table", "chart", "graphic")
+
+
+def overflow_line(it: Item) -> str | None:
+    if it.kind not in ("text", "table") or not it.text_box:
+        return None
+    if it.estimated:
+        if it.need_h <= it.room_h * (1 + EST_TOL):
+            return None
+    elif it.need_h <= it.room_h + FIT_TOL_PT:
+        return None
+    how = "estimated" if it.estimated else "measured by PowerPoint"
+    what = "Table grows past its frame" if it.kind == "table" else "Text does not fit"
+    grow = {"shape": " (the box is set to grow with its text, which PowerPoint does when the text is next edited)",
+            "shrink": " (the box is set to shrink its text to fit)"}.get(it.autosize, "")
+    return (f"{what}: {it.label()} needs {it.need_h:.0f} pt, the box gives {max(it.room_h, 0):.0f} pt "
+            f"({how}){grow}")
+
+
+def judge(items: list[Item], width: float, height: float, rep: Report) -> None:
+    by_slide: dict[int, list[Item]] = {}
+    for it in items:
+        by_slide.setdefault(it.slide, []).append(it)
+    for n, its in by_slide.items():
+        probs, tops = [], []
+        over: dict[int, str] = {}
+        for it in its:
+            msg = overflow_line(it)
+            if msg:
+                over[it.id] = msg
+        content = [it for it in its if it.kind in CONTENT]
+        runs_over: dict[int, list[str]] = {}
+        for i, a in enumerate(content):
+            for b in content[i + 1:]:
+                # what is drawn must meet: two transparent text boxes whose frames overlap while
+                # their text stays apart are fine
+                ew, eh = a.ink.inter(b.ink)
+                if not (ew > TOUCH_PT and eh > TOUCH_PT):
+                    continue
+                iw, ih = a.box.inter(b.box)
+                if not (iw > TOUCH_PT and ih > TOUCH_PT):
+                    # the frames are apart: only text spilling out of its box reaches the other shape
+                    for x, y in ((a, b), (b, a)):
+                        xw, xh = x.ink.inter(y.ink)
+                        if x.text_box and not x.box.contains(x.text_box) and xw > TOUCH_PT and xh > TOUCH_PT:
+                            runs_over.setdefault(x.id, []).append(y.label())
+                    continue
+                iw, ih = ew, eh
+                outer, inner = (a, b) if a.box.contains(b.box) else (b, a) if b.box.contains(a.box) else (None, None)
+                if outer is not None and outer.kind == "picture" and inner.kind in ("text", "picture"):
+                    tops.append(f"{inner.label()} lies on picture {outer.label()}")
+                    continue
+                if outer is not None and outer.kind == "text" and inner.kind == "text" and outer.group and outer.group == inner.group:
+                    continue
+                probs.append(f"Overlap: {a.label()} and {b.label()} overlap by "
+                             f"{min(iw, a.box.w, b.box.w):.0f} x {min(ih, a.box.h, b.box.h):.0f} pt")
+        for it in its:
+            if it.id in over:
+                line = over.pop(it.id)
+                if it.id in runs_over:
+                    line += "; it runs over " + ", ".join(dict.fromkeys(runs_over[it.id]))
+                probs.insert(0, line)
+            elif it.id in runs_over:
+                probs.insert(0, f"Text spills out of {it.label()} and runs over "
+                             + ", ".join(dict.fromkeys(runs_over[it.id])))
+        for it in its:
+            if it.kind in ("line", "plain") and not it.text.strip():
+                continue
+            e = it.ink
+            if e.r < 0 or e.b < 0 or e.l > width or e.t > height:
+                probs.append(f"Outside the slide: {it.label()} is not on the slide at all (not shown in the show)")
+                continue
+            past = [(f"{-e.l:.0f} pt past the left edge", -e.l), (f"{e.r - width:.0f} pt past the right edge", e.r - width),
+                    (f"{-e.t:.0f} pt past the top edge", -e.t), (f"{e.b - height:.0f} pt past the bottom edge", e.b - height)]
+            past = [s for s, v in past if v > TOUCH_PT]
+            if past:
+                probs.append(f"Off the slide: {it.label()} reaches " + ", ".join(past))
+        if probs:
+            rep.problems[n] = probs
+        if tops:
+            rep.on_top[n] = tops
+
+
+# -- running -----------------------------------------------------------------------------------
+
+def check(src: Path, slides: set[int] | None = None, engine: str = "auto", render: Path | None = None) -> Report:
+    from pptx import Presentation
+    prs = Presentation(src)
+    width, height = prs.slide_width / EMU_PT, prs.slide_height / EMU_PT
+    items: list[Item] = []
+    for n, slide in enumerate(prs.slides, start=1):
+        if slides and n not in slides:
+            continue
+        items += collect(slide, n)
+    rep = Report(engine="estimate", slides=len(prs.slides), width=width, height=height)
+    measured = None
+    if engine in ("auto", "office") and _office.available():
+        if render:
+            render.mkdir(parents=True, exist_ok=True)
+        measured, why = measure_powerpoint(src, slides, render)
+        if measured is None:
+            rep.notes.append(why + "; text heights are estimated instead")
+    elif engine == "office":
+        rep.notes.append("PowerPoint is only reachable on Windows; text heights are estimated instead")
+    if measured:
+        shapes, (width, height), rep.renders = measured
+        rep.width, rep.height, rep.engine = width, height, "powerpoint"
+        apply_measured(items, shapes)
+    else:
+        for it in items:
+            estimate(it)
+        if render:
+            rep.notes.append("--render needs PowerPoint; no pictures were made")
+    judge(items, rep.width, rep.height, rep)
+    return rep
+
+
+def to_markdown(src: Path, rep: Report) -> str:
+    how = "text measured by PowerPoint" if rep.engine == "powerpoint" else "text heights estimated (no PowerPoint)"
+    n_prob = sum(len(v) for v in rep.problems.values())
+    out = [f"# pptx_check: {src.name}", "",
+           f"{rep.slides} slide(s), {rep.width:.0f} x {rep.height:.0f} pt, {how}.", "",
+           f"**Status: {'OK' if not n_prob else f'{n_prob} problem(s) on {len(rep.problems)} slide(s)'}**", ""]
+    out += [f"- note: {x}" for x in rep.notes] + ([""] if rep.notes else [])
+    for n in sorted(set(rep.problems) | set(rep.on_top)):
+        out.append(f"## Slide {n}")
+        out += [f"- {x}" for x in rep.problems.get(n, [])]
+        out += [f"- Placed on top (check it is meant): {x}" for x in rep.on_top.get(n, [])]
+        out.append("")
+    if rep.renders:
+        out += ["Pictures of the slides to look at:", ""] + [f"- {p}" for p in rep.renders] + [""]
+    return "\n".join(out)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file", type=Path)
+    ap.add_argument("--slides", help="e.g. 2,4-6 (1-based); default all")
+    ap.add_argument("--engine", choices=["auto", "office", "estimate"], default="auto",
+                    help="auto: PowerPoint when it is there, else estimate")
+    ap.add_argument("--render", type=Path, metavar="DIR", help="also write slide-NNN.png of the checked slides (PowerPoint)")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    if not a.file.exists():
+        sys.exit(f"[pptx_check] file not found: {a.file}")
+    rep = check(a.file, parse_slides(a.slides), a.engine, a.render)
+    if a.json:
+        print(json.dumps({"file": str(a.file), "engine": rep.engine, "slides": rep.slides,
+                          "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes,
+                          "renders": rep.renders}, ensure_ascii=False, indent=1))
+    else:
+        print(to_markdown(a.file, rep))
+    return 1 if rep.problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
