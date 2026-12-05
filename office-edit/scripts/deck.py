@@ -698,7 +698,7 @@ class Deck:
         for n in nums:
             sl = self.slide(n)
             notes = sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip()
-            lines.append(f"\n## Slide {n} [{sl.slide_layout.name} / {layout_kind(sl.slide_layout)}]"
+            lines.append(f"\n## Slide {n} [{sl.slide_layout.name.replace(chr(10), " ")} / {layout_kind(sl.slide_layout)}]"
                          + (f" notes: {notes[:40]!r}" if notes else ""))
             for shp, depth in _walk(sl.shapes):
                 kind = "group" if shp.shape_type == 6 else pc._kind(shp)

@@ -564,6 +564,30 @@ def deck_autofit(d: Path) -> None:
           and not raw_fits and raw_size is None, o[-600:] + f" {size1} {size2} {raw_size}")
 
 
+def pptx_rotation(d: Path) -> None:
+    """A shape turned 90 degrees is judged by the area it covers once turned: a long bar near the
+    bottom, turned upright, runs off the slide; the same bar lying flat does not."""
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Cm
+    prs = Presentation()
+    for rot in (0, 90):
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        bar = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(5), Cm(16), Cm(12), Cm(1))
+        bar.name = "帯"
+        bar.text_frame.text = "見出しの帯"
+        bar.rotation = rot
+    prs.save(d / "rotated.pptx")
+    o = run(EDIT / "pptx_check.py", d / "rotated.pptx", "--engine", "estimate", expect_ok=False)
+    s1 = o.split("## Slide 1")[1].split("## Slide")[0] if "## Slide 1" in o else ""
+    check("pptx_check: a turned shape is judged by where it is drawn", "## Slide 2" in o and "帯" in o.split("## Slide 2")[1]
+          and "帯" not in s1, o)
+    if have_powerpoint():
+        o = run(EDIT / "pptx_check.py", d / "rotated.pptx", "--engine", "office", expect_ok=False)
+        check("pptx_check with PowerPoint: a turned text is not taken as overflowing (PowerPoint reports it as drawn)",
+              "Off the slide" in o and "Text does not fit" not in o and "measured by PowerPoint" in o, o)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1439,6 +1463,7 @@ def main() -> int:
         deck_charts(d)
         deck_keep_design(d)
         deck_autofit(d)
+        pptx_rotation(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

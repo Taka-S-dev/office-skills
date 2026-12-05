@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 import unicodedata
@@ -88,17 +89,31 @@ class Item:
     estimated: bool = False
     group: int = 0            # id of the group it belongs to, 0 when none
     frame: bool = True        # the box itself is drawn (a fill or an outline), not only its text
+    rot: float = 0.0          # degrees clockwise; boxes above are before rotation
 
     @property
     def extent(self) -> Box:
-        return self.box.union(self.text_box) if self.text_box else self.box
+        return self._turned(self.box.union(self.text_box) if self.text_box else self.box)
 
     @property
     def ink(self) -> Box:
         """What is drawn: a text box without fill or outline shows only its text."""
         if self.kind == "text" and not self.frame and self.text_box:
-            return self.text_box
+            return self._turned(self.text_box)
         return self.extent
+
+    def _turned(self, b: Box) -> Box:
+        """The area b covers once the shape is turned about its centre."""
+        if not self.rot % 360:
+            return b
+        a = math.radians(self.rot)
+        cx, cy = self.box.l + self.box.w / 2, self.box.t + self.box.h / 2
+        pts = []
+        for x, y in ((b.l, b.t), (b.r, b.t), (b.l, b.b), (b.r, b.b)):
+            dx, dy = x - cx, y - cy
+            pts.append((cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a)))
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return Box(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
 
     def label(self) -> str:
         name = re.sub(r"[\r\n\t`|]", " ", self.name)[:60]
@@ -212,7 +227,7 @@ def collect(slide, n: int) -> list[Item]:
                 continue
             text = sh.text_frame.text if sh.has_text_frame else ""
             out.append(Item(n, sh.shape_id, sh.name or "", _kind(sh), box, text=text, group=group_id,
-                            frame=_frame_drawn(sh)))
+                            frame=_frame_drawn(sh), rot=float(getattr(sh, "rotation", 0.0) or 0.0)))
             out[-1]._shape = sh
     walk(slide.shapes, lambda x, y: (x, y), 0)
     return out
@@ -297,8 +312,16 @@ def apply_measured(items: list[Item], m: dict) -> None:
             it.need_h, it.room_h = float(d["th"]), it.box.h
             it.text_box = Box(it.box.l, it.box.t, it.box.w, float(d["th"]))
         elif "th" in d and it.kind == "text":
-            it.text_box = Box(float(d["tl"]), float(d["tt"]), float(d["tw"]), float(d["th"]))
-            it.need_h = float(d["th"])
+            tl, tt, tw, th = float(d["tl"]), float(d["tt"]), float(d["tw"]), float(d["th"])
+            turn = it.rot % 180
+            if turn and abs(turn - 90) > 0.5:
+                estimate(it)          # PowerPoint gives a turned text's bounds as drawn: only 90 can be undone
+                continue
+            if turn:                  # turned a quarter: width and height come back swapped
+                cx, cy = tl + tw / 2, tt + th / 2
+                tl, tt, tw, th = cx - th / 2, cy - tw / 2, th, tw
+            it.text_box = Box(tl, tt, tw, th)
+            it.need_h = th
             it.room_h = it.box.h - float(d.get("mt", 0)) - float(d.get("mb", 0))
             it.autosize = {1: "shape", 2: "shrink"}.get(int(d.get("auto") or 0), "")
 
