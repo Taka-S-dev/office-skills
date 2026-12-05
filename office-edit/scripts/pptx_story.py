@@ -151,6 +151,19 @@ def _shapes(shapes):
             yield sh
 
 
+def _latin(r) -> str:
+    """A run's own Latin font, lower case, read without the a:rPr python-pptx's run.font adds."""
+    f = r._r.find("{http://schemas.openxmlformats.org/drawingml/2006/main}rPr/"
+                  "{http://schemas.openxmlformats.org/drawingml/2006/main}latin")
+    return (f.get("typeface") or "").lower() if f is not None else ""
+
+
+def level_of(p) -> int:
+    """A paragraph's outline level, read without adding the a:pPr python-pptx's paragraph.level adds."""
+    ppr = p._p.find("{http://schemas.openxmlformats.org/drawingml/2006/main}pPr")
+    return int(ppr.get("lvl", "0")) if ppr is not None else 0
+
+
 def _looks_like_code(line: str) -> bool:
     """A command or code line: mostly ASCII, with a shell prompt or command first or two or more
     -options. A sentence about a command (git add で変更を選ぶ) is prose."""
@@ -192,9 +205,9 @@ def read(prs) -> list[dict]:
                     t = "".join(r.text for r in p.runs).strip()
                     if t:
                         lines.append(t)
-                        if (p.level or 0) == 0:
+                        if level_of(p) == 0:
                             top.append(t)
-                        fonts = {(r.font.name or "").lower() for r in p.runs if r.text.strip()}
+                        fonts = {_latin(r) for r in p.runs if r.text.strip()}
                         if (fonts and fonts <= MONO) or _looks_like_code(t):
                             code.add(t)
             if getattr(sh, "has_table", False) and sh.has_table:

@@ -61,10 +61,10 @@ rather than guessing.
    | Replace text in PowerPoint (slides, tables, groups, notes, SmartArt, chart titles) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
    | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
    | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
-   | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level; `--markup` reads `**bold**`, `*italic*`, links and `1. ` numbering) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
+   | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level; `--markup` reads `**bold**`, `*italic*`, links and `1. ` numbering; `--plain` keeps each line exactly as given, blank lines and leading spaces too) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
    | PowerPoint: place a picture inside a shape's box or a box in cm, proportions kept; or swap a picture's image (写真を差し替えて), its box, crop, rotation, outline and effects kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` (`--refit` to fit the new picture in the box at its own proportions instead) |
    | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
-   | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
+   | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look and each series its number format (a % series stays %); every row needs one value per series | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
    | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up, pictures without alt text | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
@@ -177,16 +177,19 @@ Pick the way in that fits:
   placeholder is set smaller to fit, never below 12 pt; what was shrunk, and what is still too
   long at 12 pt, is printed: shorten those or split the slide (`--no-fit` to keep sizes).
 - **A list of edits to an existing deck**: a JSON list of steps, each `{"op": <method>, ...}`;
-  `deck.py apply deck.pptx steps.json --out new.pptx --render png/`.
+  `deck.py apply deck.pptx steps.json --out new.pptx --render png/`. All or nothing: when a
+  step fails, the error names it and nothing is written.
 - **Anything else**: your own Python script in the scratchpad that imports the class. `d.prs`
-  is the python-pptx Presentation for whatever the methods do not cover.
+  is the python-pptx Presentation for whatever the methods do not cover. Each method is all or
+  nothing too: one that raises leaves the deck exactly as it was, so a script can catch the
+  error and go on. Slide and shape objects taken before a failed call belong to the copy put
+  aside; take them again with `d.slide(n)` and `d.shape(n, sel)`.
 
   ```python
   import sys; sys.path.insert(0, r"<skill>/scripts")
   from deck import Deck
   d = Deck("template.pptx", clear=True)   # clear: start without the template's sample slides
-  n = d.add_slide(title="売上の推移", body="前年比 12% 増
-  新規顧客が牽引", picture="chart.png", notes="...")
+  n = d.add_slide(title="売上の推移", body="前年比 12% 増\n新規顧客が牽引", picture="chart.png", notes="...")
   d.save("out.pptx"); d.check(render="png/")
   ```
 
@@ -196,7 +199,7 @@ Pick the way in that fits:
 | `insert_from(path, slides="2-4", at, keep_design=False)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; `keep_design=True` keeps the other deck's look (its master, the layouts used and its theme come along); another slide size is scaled and centred |
 | `paste_shapes(n, path, from_slide=1, shapes=None, box=None / into=shape)` | shapes of another deck's slide (a diagram drawn elsewhere, a figure block) onto slide n, with their pictures, charts and links; ids made unique, connectors stay attached; with a box (or `"free"`, or a shape's box) they are scaled together to fit, text sizes too; theme colours take this deck's theme |
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
-| `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
+| `text(n, shape, text, markup=True, plain=False)`, `notes(n, text)` | text in the template's formatting, the string taken as it is (`\` stays a backslash); `plain=True`: each line one paragraph exactly as given, blank lines and leading spaces kept, so it reads back as given; speaker notes |
 | `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape, alt=..., refit=False)` | proportions kept; `replace` swaps the image and keeps how the picture is shown; `alt` is what a screen reader says (代替テキスト; in an outline, the text in `![...]`) |
 | `sections([(name, first slide), ...])` | PowerPoint's sections in the slide list (an outline makes one at each `#` heading); `sections()` reads them |

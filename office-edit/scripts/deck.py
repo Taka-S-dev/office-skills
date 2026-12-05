@@ -124,6 +124,21 @@ class Deck:
                 ext = lst.getparent()
                 ext.getparent().remove(ext)
         self._integrity = pe.integrity(self.prs)   # problems the deck already has are not ours to refuse
+        self._depth = 0
+
+    def _snapshot(self) -> bytes:
+        """The deck as it is now, to go back to when a change fails."""
+        import io
+        renumber_slides(self.prs)
+        buf = io.BytesIO()
+        self.prs.save(buf)
+        return buf.getvalue()
+
+    def _restore(self, snap: bytes) -> None:
+        import io
+        from pptx import Presentation
+        self.prs = Presentation(io.BytesIO(snap))
+        self.__dict__.pop("_designs", None)      # parts copied in belong to the copy thrown away
 
     # -- looking -----------------------------------------------------------------------------
 
@@ -514,15 +529,17 @@ class Deck:
 
     # -- shapes ------------------------------------------------------------------------------
 
-    def _fill(self, n: int, sh, text: str, markup: bool = True) -> None:
+    def _fill(self, n: int, sh, text: str, markup: bool = True, plain: bool = False) -> None:
         pe.cmd_text(self.prs, SimpleNamespace(slide=n, shape=str(sh.shape_id), text=text, text_file=None,
-                                              markup=markup))
+                                              markup=markup, literal=True, plain=plain))
 
-    def text(self, slide: int, shape, text, markup: bool = True) -> None:
+    def text(self, slide: int, shape, text, markup: bool = True, plain: bool = False) -> None:
         """Set a shape's text in the template's formatting; two spaces of indent per level.
         **bold**, *italic*, [text](https://...) and a leading "1. " (numbering) are read as
-        formatting unless markup=False."""
-        self._fill(slide, self.shape(slide, shape), _text(text), markup)
+        formatting unless markup=False. The string is taken as it is ("\\n" stays a backslash and
+        an n). plain=True: each line one paragraph exactly as given, blank lines and leading
+        spaces kept, no levels and no markup, so the shape reads back as the string given."""
+        self._fill(slide, self.shape(slide, shape), _text(text), markup, plain)
 
     def picture(self, slide: int, image, into=None, box=None, replace=None, alt=None, refit: bool = False) -> None:
         """Place a picture inside a shape's box (an empty placeholder makes room) or inside a box
@@ -886,12 +903,12 @@ class Deck:
                     sh.height = sh.height + grow
                     done.append(f"slide {n}: {sh.name!r} grown by {grow / EMU_CM:.1f} cm to hold its text")
                     continue
-                before = next((r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size), None) \
+                before = next((pc.run_size(r) for p in sh.text_frame.paragraphs for r in p.runs if pc.run_size(r)), None) \
                     or pc._style_size(sh, 0) or 18.0
                 with contextlib.redirect_stdout(io.StringIO()):
                     pe.fit_by_estimate(self.prs, n, sh, min_size)
                 pc.estimate(it)
-                after = next((r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size), before)
+                after = next((pc.run_size(r) for p in sh.text_frame.paragraphs for r in p.runs if pc.run_size(r)), before)
                 still = "" if it.need_h <= it.room_h + 0.5 else f"; still too long at {min_size:g} pt: shorten it"
                 done.append(f"slide {n}: {sh.name!r} text {before:g} -> {after:g} pt{still}")
         for line in done:
@@ -1021,8 +1038,8 @@ class Deck:
                 extra = ""
                 if shp.has_text_frame and shp.text_frame.text.strip():
                     paras = shp.text_frame.paragraphs
-                    size = next((r.font.size.pt for p in paras for r in p.runs if r.font.size), None) \
-                        or pc._style_size(shp, paras[0].level)
+                    size = next((pc.run_size(r) for p in paras for r in p.runs if pc.run_size(r)), None) \
+                        or pc._style_size(shp, pc.level_of(paras[0]))
                     text = shp.text_frame.text.replace("\n", " / ")
                     extra = f" {size or '?'}pt {len(paras)} para: {text[:70]!r}"
                 elif getattr(shp, "has_table", False) and shp.has_table:
@@ -1117,6 +1134,40 @@ class Deck:
 
 _THEME = {"dark1": "DARK_1", "light1": "LIGHT_1", "dark2": "DARK_2", "light2": "LIGHT_2",
           **{f"accent{i}": f"ACCENT_{i}" for i in range(1, 7)}, "hlink": "HYPERLINK"}
+
+
+# -- a failed edit leaves the deck as it was -------------------------------------------------------
+# Every method that changes the deck works on the deck as a whole: when it raises, the deck is put
+# back as it was before the call (a bad picture path no longer leaves a half-made slide behind).
+# Slide and shape objects taken from the deck before a failed call belong to the old copy: get
+# them again with slide() and shape().
+
+_CHANGES = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
+            "add_table", "chart", "add_chart", "add_text", "sections", "notes", "comment", "place", "style",
+            "restore", "remove", "fit", "fit_all")
+
+
+def _all_or_nothing(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def run(self, *args, **kw):
+        if self._depth:                          # inside another change: that one keeps the copy
+            return fn(self, *args, **kw)
+        snap = self._snapshot()
+        self._depth += 1
+        try:
+            return fn(self, *args, **kw)
+        except BaseException:
+            self._restore(snap)
+            raise
+        finally:
+            self._depth -= 1
+    return run
+
+
+for _name in _CHANGES:
+    setattr(Deck, _name, _all_or_nothing(getattr(Deck, _name)))
 
 
 def _set_color(color_format, value) -> None:
@@ -1474,6 +1525,20 @@ OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes"
 
 
 def apply(d: Deck, steps: list[dict]) -> None:
+    """Run the steps in order, all or nothing: when one fails, the deck is as it was before the
+    first step, and the error names the step."""
+    snap = d._snapshot()
+    d._depth += 1
+    try:
+        _apply_steps(d, steps)
+    except BaseException:
+        d._restore(snap)
+        raise
+    finally:
+        d._depth -= 1
+
+
+def _apply_steps(d: Deck, steps: list[dict]) -> None:
     for i, step in enumerate(steps, start=1):
         step = dict(step)
         op = step.pop("op", None)

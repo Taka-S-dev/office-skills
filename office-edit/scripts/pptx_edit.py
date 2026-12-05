@@ -467,7 +467,17 @@ def new_problems(prs, before: dict) -> list[str]:
 # -- text ------------------------------------------------------------------------------------
 
 def _lines(a) -> list[tuple[int, str]]:
-    raw = Path(a.text_file).read_text(encoding="utf-8") if a.text_file else a.text.replace("\\n", "\n")
+    """(level, text) per paragraph. "\\n" in --text on the command line is a line break; text
+    handed over from Python (literal) is taken as it is, so C:\\new keeps its backslash. plain:
+    one paragraph per line exactly as given, blank lines and leading spaces kept, no levels."""
+    if a.text_file:
+        raw = Path(a.text_file).read_text(encoding="utf-8")
+    elif getattr(a, "literal", False):
+        raw = str(a.text)
+    else:
+        raw = a.text.replace("\\n", "\n")
+    if getattr(a, "plain", False):
+        return [(0, line) for line in re.split(r"\r\n|\n|\r", raw)]
     out = []
     for line in raw.splitlines():
         if not line.strip():
@@ -534,9 +544,10 @@ def cmd_text(prs, a) -> bool:
         ppr = p.find("a:pPr", _NS)
         by_level.setdefault(int(ppr.get("lvl", 0)) if ppr is not None else 0, p)
     first = old[0] if old else None
+    lines = _lines(a)                        # checked before anything is removed
     for p in old:
         txbody.remove(p)
-    for level, text in _lines(a):
+    for level, text in lines:
         tmpl = by_level.get(level, first)
         p = copy.deepcopy(tmpl) if tmpl is not None else txbody.makeelement(f"{{{_A}}}p", {})
         runs = p.findall("a:r", _NS)
@@ -549,13 +560,16 @@ def cmd_text(prs, a) -> bool:
             end_pr.addprevious(style_only(end_pr))
             p.remove(end_pr)
         numbered = False
-        if getattr(a, "markup", False):
+        if getattr(a, "markup", False) and not getattr(a, "plain", False):
             m = re.match(r"(\d+)[.)]\s+(.*)$", text)
             if m:
                 numbered, text = True, m.group(2)
-        segments = parse_markup(text) if getattr(a, "markup", False) else [(text, False, False, None)]
+        segments = parse_markup(text) if getattr(a, "markup", False) and not getattr(a, "plain", False) \
+            else [(text, False, False, None)]
         end = p.find("a:endParaRPr", _NS)
         for seg, bold, italic, url in segments:
+            if not seg:
+                continue                     # an empty line stays an empty paragraph
             r = p.makeelement(f"{{{_A}}}r", {})
             r_pr = copy.deepcopy(rpr) if rpr is not None else r.makeelement(f"{{{_A}}}rPr", {})
             if bold:
@@ -673,12 +687,24 @@ def cmd_chart(prs, a) -> bool:
     head, body = rows[0], rows[1:]
     if len(head) < 2 or not body:
         raise EditError(f"{a.data}: need a header row (corner, series names) and at least one category row")
-    fmt = chart._chartSpace.find(".//{http://schemas.openxmlformats.org/drawingml/2006/chart}formatCode")
-    data = CategoryChartData(number_format=fmt.text if fmt is not None and fmt.text else "General")
+    uneven = [f"row {i} has {len(r)}" for i, r in enumerate(body, start=2) if len(r) != len(head)]
+    if uneven:
+        raise EditError(f"{a.data}: the header has {len(head)} columns but {'; '.join(uneven[:5])}; every row needs "
+                        "a category and one value per series (an empty field for a blank)")
+    # each series keeps its own number format (12.5% stays a percentage), by name, else by place
+    C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    fmts = []
+    for ser in chart._chartSpace.iter(f"{C}ser"):
+        code = ser.find(f"{C}val//{C}formatCode")
+        fmts.append(code.text if code is not None and code.text else None)
+    by_name = {s.name: f for s, f in zip(series, fmts) if f}
+    default = next((f for f in fmts if f), "General")
+    data = CategoryChartData(number_format=default)
     data.categories = [r[0] for r in body]
     for j, name in enumerate(head[1:], start=1):
-        data.add_series(name, [_number(r[j] if j < len(r) else "", f"{a.data} row {i} column {j + 1}")
-                               for i, r in enumerate(body, start=2)])
+        fmt = by_name.get(name) or (fmts[j - 1] if j - 1 < len(fmts) and fmts[j - 1] else default)
+        data.add_series(name, [_number(r[j], f"{a.data} row {i} column {j + 1}") for i, r in enumerate(body, start=2)],
+                        number_format=fmt)
     chart.replace_data(data)
     old_names = [s.name for s in series]
     print(f"[pptx_edit] slide {n}, chart {sh.shape_id} {sh.name!r}: {len(cats)} -> {len(body)} categories, "
@@ -1082,6 +1108,24 @@ def fit_by_estimate(prs, n: int, sh, min_size: float) -> None:
     item = pc.Item(n, sh.shape_id, sh.name, "text",
                    pc.Box(sh.left / EMU_PT, sh.top / EMU_PT, sh.width / EMU_PT, sh.height / EMU_PT))
     item._shape = sh
+    body = sh.text_frame._txBody.find("a:bodyPr", _NS)
+    norm = body.find("a:normAutofit", _NS) if body is not None else None
+    pc.estimate(item)
+    if item.need_h <= item.room_h:
+        print(f"[pptx_edit] the text already fits: about {item.need_h:.0f} pt of {item.room_h:.0f} pt (estimated)"
+              + (" with the box's own shrink setting, which is kept" if norm is not None and norm.get("fontScale") else "")
+              + "; nothing changed")
+        return
+    if norm is not None and norm.get("fontScale"):
+        # the box already shows its text smaller: start from the sizes it shows, not the stored ones
+        from pptx.util import Pt
+        scale = int(norm.get("fontScale")) / 100000
+        for p in sh.text_frame.paragraphs:
+            for r in p.runs:
+                size = (r.font.size.pt if r.font.size else None) or pc._style_size(sh, pc.level_of(p)) or 18.0
+                r.font.size = Pt(round(size * scale * 2) / 2)
+        for k in ("fontScale", "lnSpcReduction"):
+            norm.attrib.pop(k, None)
     for _ in range(40):
         pc.estimate(item)
         if item.need_h <= item.room_h:
@@ -1089,16 +1133,16 @@ def fit_by_estimate(prs, n: int, sh, min_size: float) -> None:
         changed = False
         for p in sh.text_frame.paragraphs:
             for r in p.runs:
-                size = (r.font.size.pt if r.font.size else None) or pc._style_size(sh, p.level) or 18.0
+                size = (r.font.size.pt if r.font.size else None) or pc._style_size(sh, pc.level_of(p)) or 18.0
                 if size > min_size:
                     from pptx.util import Pt
                     r.font.size = Pt(max(min_size, size - 1))
                     changed = True
         if not changed:
             break
-    body = sh.text_frame._txBody.find("a:bodyPr", _NS)
     for el in body.findall("a:spAutoFit", _NS) + body.findall("a:normAutofit", _NS):
         body.remove(el)
+    pc.estimate(item)                        # measured again as saved, without the autofit settings
     print(f"[pptx_edit] text now needs about {item.need_h:.0f} pt of {item.room_h:.0f} pt (estimated, no PowerPoint)"
           + ("" if item.need_h <= item.room_h else f"; still too long at {min_size:g} pt: shorten the text or enlarge the box"))
 
@@ -1129,6 +1173,8 @@ def main(argv=None) -> int:
     g.add_argument("--file", dest="text_file", help="UTF-8 text file, one paragraph per line")
     p.add_argument("--markup", action="store_true",
                    help="read **bold**, *italic*, [text](https://...) and a leading '1. ' as numbering")
+    p.add_argument("--plain", action="store_true",
+                   help="each line one paragraph exactly as given: blank lines and leading spaces kept, no levels")
     p = sub.add_parser("picture", help="place a picture, proportions kept")
     p.add_argument("slide", type=int)
     p.add_argument("image")

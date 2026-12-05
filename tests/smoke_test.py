@@ -1261,6 +1261,7 @@ def deck_nothing_dropped(d: Path) -> None:
           "row 2, column 2" in msg and frame.table.cell(0, 0).text == "", msg)
     with contextlib.redirect_stdout(io.StringIO()):
         dk.table(1, frame.shape_id, [["H1", "H2"], ["Kept", ""]])
+    frame = dk.shape(1, frame.shape_id)        # the failed call put back a copy of the deck
     check("deck table fills a merged row when the covered cell is left empty", frame.table.cell(1, 0).text == "Kept", "")
     msg = refused(lambda: deck_mod.parse_outline("## Pics\n![a](a.png)\n![b](b.png)\n", d))
     msg2 = refused(lambda: deck_mod.parse_outline("## Tables\n| a | b |\n|---|---|\n| 1 | 2 |\n\ntext\n\n| c | d |\n", d))
@@ -1388,6 +1389,174 @@ def story_hidden(d: Path) -> None:
     o = run(EDIT / "pptx_review.py", d / "hidden.pptx", expect_ok=False)
     check("pptx_review reads the shown slides and says which are hidden",
           "Hidden slide(s) 3: left out" in o and "3. 予備" not in o and "4. 手順2" in o, o)
+
+
+def _invariant_deck(d: Path) -> Path:
+    """A deck with a bit of everything the invariants below edit: titles and bullets with mixed
+    formatting, a table, a chart with a money series and a percentage series, notes, a picture."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Cm
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[1])
+    s.shapes.title.text = "Status"
+    tf = s.placeholders[1].text_frame
+    tf.text = "Approved"
+    tf.paragraphs[0].runs[0].font.bold = True
+    q = tf.add_paragraph()
+    q.text, q.level = "Not approved yet", 1
+    s.notes_slide.notes_text_frame.text = "say it slowly"
+    s = p.slides.add_slide(p.slide_layouts[5])
+    s.shapes.title.text = "Numbers"
+    t = s.shapes.add_table(3, 2, Cm(2), Cm(4), Cm(10), Cm(3)).table
+    for r, row in enumerate([["Item", "Value"], ["A", "1"], ["B", "2"]]):
+        for c, v in enumerate(row):
+            t.cell(r, c).text = v
+    cd = CategoryChartData()
+    cd.categories = ["Q1", "Q2"]
+    cd.add_series("Sales", [1000, 2000], number_format="#,##0")
+    cd.add_series("Margin", [0.125, 0.25], number_format="0.0%")
+    s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Cm(13), Cm(4), Cm(10), Cm(8), cd)
+    s.shapes.add_picture(str(d / "red.png"), Cm(2), Cm(9), Cm(4), Cm(2))
+    p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = "End"
+    out = d / "inv.pptx"
+    p.save(out)
+    return out
+
+
+def edit_invariants(d: Path) -> None:
+    """Rules every edit keeps, checked across operations rather than one bug at a time: the same
+    values written back change neither content nor look (a chart's percentage series stayed a
+    percentage only after this was tested); an edit that fails leaves the deck exactly as it
+    was, a JSON run of steps included; text set from Python reads back as given; fit never makes
+    an overflow worse; content is placed or refused, never dropped."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_check as pc
+    import pptx_edit as pe
+    from pptx_edit import EditError
+    src = _invariant_deck(d)
+    quiet = contextlib.redirect_stdout
+
+    def state(k) -> dict:
+        """The deck's files and their contents (the zip's own timestamps left out)."""
+        z = zipfile.ZipFile(io.BytesIO(k._snapshot()))
+        return {n: z.read(n) for n in z.namelist()}
+
+    # 1. the same values written back: no difference in what the slides say or how they look
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        dk.text(1, "title", "Status", markup=False)
+        tbl = next(sh for sh in dk.slide(2).shapes if sh.has_table)
+        dk.table(2, tbl.shape_id, [[c.text for c in r.cells] for r in tbl.table.rows])
+        ch = next(sh for sh in dk.slide(2).shapes if sh.has_chart)
+        dk.chart(2, ch.shape_id, [["", "Sales", "Margin"], ["Q1", 1000, 0.125], ["Q2", 2000, 0.25]])
+        dk.notes(1, "say it slowly")
+        dk.save(d / "inv_same.pptx", backup=False)
+    o = run(ROOT / "office-read" / "scripts" / "office_diff.py", src, d / "inv_same.pptx", expect_ok=False)
+    C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    codes = lambda path: [c.text for s in Presentation(path).slides for sh in s.shapes if sh.has_chart
+                          for c in sh.chart._chartSpace.iter(f"{C}formatCode")]
+    check("the same title, table, chart data and notes written back change nothing, the chart's 0.0% series included",
+          "No differences found." in o and codes(d / "inv_same.pptx") == codes(src) == ["#,##0", "0.0%"],
+          o + str(codes(d / "inv_same.pptx")))
+
+    # 2. an edit that fails leaves the deck as it was
+    failing = {
+        "text of only spaces": lambda k: k.text(1, "title", "   "),
+        "a slide with a missing picture": lambda k: k.add_slide(title="X", body="Y", picture=str(d / "missing.png")),
+        "body on a layout without a place for it": lambda k: k.add_slide(title="X", body="Y", layout="Title Only"),
+        "a chart row with an extra value": lambda k: k.chart(2, ch.shape_id, [["", "Sales"], ["Q1", 1, 2]]),
+        "a missing shape": lambda k: k.place(1, "nope", left=1),
+        "a missing picture swapped in": lambda k: k.picture(2, d / "missing.png", replace="Picture 6"),
+        "a deck that is not there": lambda k: k.insert_from(d / "missing.pptx"),
+        "every slide deleted": lambda k: k.delete("1-3"),
+        "a move past the end": lambda k: k.move(1, 9),
+        "an unknown chart kind": lambda k: k.add_chart(1, [["", "S"], ["a", 1]], kind="radar3d"),
+    }
+    changed, not_refused = [], []
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        before = state(dk)
+        for name, call in failing.items():
+            try:
+                call(dk)
+                not_refused.append(name)
+            except (EditError, FileNotFoundError, KeyError, ValueError):
+                pass
+            if state(dk) != before:
+                changed.append(name)
+        try:
+            deck_mod.apply(dk, [{"op": "text", "slide": 1, "shape": "title", "text": "Changed"},
+                                {"op": "delete", "slides": "3"},
+                                {"op": "text", "slide": 9, "shape": "title", "text": "no such slide"}])
+        except EditError:
+            pass
+        if state(dk) != before:
+            changed.append("a JSON run whose third step fails")
+    check("an edit that fails leaves the deck exactly as it was, a JSON run of steps included",
+          not changed and not not_refused, f"changed: {changed}; not refused: {not_refused}")
+
+    # 3. text set from Python reads back as it was given
+    strings = ["C:\\new\\notes.txt", "a*b* **c** [x](https://example.com)", "  indented\n\nafter a blank line",
+               "tab\there and a trailing space ", "1. not a numbered item", "改行\nのある日本語"]
+    wrong = []
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        for s in strings:
+            dk.text(1, "ph:1", s, plain=True)
+            got = dk.shape(1, "ph:1").text_frame.text
+            if got != s:
+                wrong.append((s, got))
+        dk.text(1, "title", "C:\\new\\x", markup=False)
+        if dk.slide(1).shapes.title.text_frame.text != "C:\\new\\x":
+            wrong.append(("markup=False", dk.slide(1).shapes.title.text_frame.text))
+    check("text set from Python reads back as given: backslashes, asterisks, blank lines, leading spaces",
+          not wrong, str(wrong))
+
+    # 4. fit never leaves an overflow worse than it found it, and leaves a fitting box alone
+    from pptx.util import Cm, Pt
+    from pptx.oxml.xmlchemy import OxmlElement
+    worse = []
+    for name, size, height, scale in (("fits", 18, 3, None), ("overflows", 40, 1, None),
+                                      ("shrinks to fit already", 48, 1, "25000"), ("overflows though shrunk", 60, 1, "70000")):
+        p = Presentation()
+        s = p.slides.add_slide(p.slide_layouts[6])
+        box = s.shapes.add_textbox(Cm(2), Cm(4), Cm(12), Cm(height))
+        box.text = "Large text that may not fit"
+        box.text_frame.word_wrap = True
+        box.text_frame.paragraphs[0].runs[0].font.size = Pt(size)
+        if scale:
+            body = box.text_frame._txBody.find("{http://schemas.openxmlformats.org/drawingml/2006/main}bodyPr")
+            norm = OxmlElement("a:normAutofit")
+            norm.set("fontScale", scale)
+            body.append(norm)
+
+        def over():
+            it = next(i for i in pc.collect(s, 1) if i.id == box.shape_id)
+            pc.estimate(it)
+            return it.need_h - it.room_h
+        xml, before = box._element.xml, over()
+        with quiet(io.StringIO()):
+            pe.fit_by_estimate(p, 1, box, 10)
+        after = over()
+        if after > max(before, 0) + 0.5 or (before <= 0 and box._element.xml != xml):
+            worse.append(f"{name}: {before:.0f} -> {after:.0f} pt over")
+    check("fit never makes an overflow worse and leaves a box that fits as it was", not worse, str(worse))
+
+    # 5. looking does not change: inspect, the layout check, the story and the review read the deck
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        before = state(dk)
+        dk.inspect()
+        dk.check(engine="estimate", quiet=True)
+        dk.story()
+        dk.free_area(1)
+    check("inspect, check, story and free_area leave the deck as it was", state(dk) == before, "")
+
 
 
 
@@ -2390,6 +2559,7 @@ def main() -> int:
         pptx_check_scope(d)
         picture_swap_look(d)
         story_hidden(d)
+        edit_invariants(d)
         deck_saved_twice(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"

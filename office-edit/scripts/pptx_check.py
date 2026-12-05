@@ -378,6 +378,18 @@ def _sz(el) -> float | None:
     return None
 
 
+def level_of(p) -> int:
+    """A paragraph's outline level, read without changing it (python-pptx's paragraph.level adds an
+    empty a:pPr to a paragraph that has none, so reading the deck would edit it)."""
+    ppr = p._p.find("a:pPr", _NS)
+    return int(ppr.get("lvl", "0")) if ppr is not None else 0
+
+
+def run_size(r) -> float | None:
+    """A run's own size in pt, read without the a:rPr python-pptx's run.font adds."""
+    return _sz(r._r.find("a:rPr", _NS))
+
+
 def _style_size(sh, level: int) -> float | None:
     """The size a placeholder or text box inherits: its own list style, then the layout's and
     the master's placeholder of the same kind, then the master's title/body/other text style."""
@@ -824,8 +836,8 @@ def estimate(it: Item) -> None:
     paras = tf.paragraphs
     line_h = _line_height(sh)
     for i, p in enumerate(paras):
-        chain = _ppr_chain(sh, p._p, p.level)
-        base = _first(chain, lambda e: _sz(e.find("a:defRPr", _NS))) or _style_size(sh, p.level) or 18.0
+        chain = _ppr_chain(sh, p._p, level_of(p))
+        base = _first(chain, lambda e: _sz(e.find("a:defRPr", _NS))) or _style_size(sh, level_of(p)) or 18.0
         # each run in its own size and fonts; a line is as tall as its largest text
         pieces = []
         for child in p._p:
@@ -1113,7 +1125,7 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
                         title_size[(slide.slide_layout.name, size)].append(n)
             elif sh.is_placeholder and sh.placeholder_format.type in (P.BODY, P.OBJECT) and sh.has_text_frame \
                     and sh.text_frame.text.strip():
-                p0 = next((p for p in sh.text_frame.paragraphs if p.level == 0 and p.text.strip()), None)
+                p0 = next((p for p in sh.text_frame.paragraphs if level_of(p) == 0 and p.text.strip()), None)
                 if p0 is not None:
                     size = next((r.font.size.pt for r in p0.runs if r.font.size), None) or _style_size(sh, 0)
                     if size:
