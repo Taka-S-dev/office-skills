@@ -651,6 +651,33 @@ def pptx_consistency(d: Path) -> None:
           and "Consistency" not in tidy, o + tidy)
 
 
+def deck_comments(d: Path) -> None:
+    """deck.comment adds review comments PowerPoint lists in its Comments pane, by author and at a
+    shape, also to a deck that had none; office_review reads them back."""
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import io, contextlib
+    out = d / "commented.pptx"
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(d / "sample.pptx")
+        dk.comment(1, "数字の出典を書いてください", shape="title", author="検証者")
+        dk.comment(1, "二つ目", author="別の人")
+        dk.comment(2, "表の単位は?", at=[5, 5], author="検証者")
+        dk.save(out, backup=False)
+    o = run(ROOT / "office-read" / "scripts" / "office_review.py", out)
+    check("deck comment: comments by author on slides, read back by office_review",
+          "Comments: 3" in o and "| 1 | 検証者 |" in o and "| 1 | 別の人 |" in o and "表の単位は?" in o, o)
+    if have_powerpoint():
+        ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $pp=New-Object -ComObject PowerPoint.Application;"
+              "try { $p=$pp.Presentations.Open($env:DECK,-1,0,0); foreach ($s in $p.Slides) { foreach ($c in $s.Comments) {"
+              " \"$($s.SlideIndex) $($c.Author) $([int]$c.Left)\" } }; $p.Close() } catch { 'OPEN FAILED' };"
+              " $pp.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($pp); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "DECK": str(out)})
+        check("PowerPoint lists the comments deck added", "1 検証者" in r.stdout and "1 別の人" in r.stdout
+              and re.search(r"2 検証者 14[12]", r.stdout) and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1530,6 +1557,7 @@ def main() -> int:
         pptx_rotation(d)
         pptx_font_learning(d)
         pptx_consistency(d)
+        deck_comments(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

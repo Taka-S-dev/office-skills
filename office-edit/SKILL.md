@@ -191,6 +191,7 @@ Pick the way in that fits:
 | `insert_from(path, slides="2-4", at, keep_design=False)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; `keep_design=True` keeps the other deck's look (its master, the layouts used and its theme come along); another slide size is scaled and centred |
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
+| `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |

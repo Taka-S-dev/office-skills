@@ -500,6 +500,67 @@ class Deck:
     def notes(self, slide: int, text) -> None:
         self.slide(slide).notes_slide.notes_text_frame.text = _text(text)
 
+    def comment(self, slide: int, text, shape=None, at=None, author=None, initials=None) -> None:
+        """A review comment on a slide, as PowerPoint shows them in its Comments pane. It sits on
+        `shape`'s top-left corner, at `at` [left, top] in cm, or at the slide's top-left. The
+        author is this PC's Office user name unless given."""
+        import datetime
+        from pptx.opc.package import XmlPart
+        from pptx.opc.packuri import PackURI
+        from pptx.oxml import parse_xml
+        P = _NS["p"]
+        RT_AUTH = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/commentAuthors"
+        RT_CM = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+        CT_AUTH = "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml"
+        CT_CM = "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"
+        empty = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:{{}} xmlns:p="{P}"/>'
+        if author is None:
+            import docx_replace
+            author = docx_replace.office_user()
+        initials = initials or "".join(w[0] for w in str(author).split()[:2]).upper() or str(author)[:2]
+        pkg = self.prs.part.package
+
+        def xml_part(owner, reltype, partname, content_type, root_tag):
+            rel = next((r for r in owner.rels.values() if r.reltype == reltype and not r.is_external), None)
+            if rel is not None:
+                part = rel.target_part
+                if not hasattr(part, "_element"):          # loaded as plain bytes: parse once, keep the tree
+                    tree = parse_xml(part.blob)
+                    part.__class__ = XmlPart
+                    part._element = tree
+                return part
+            taken = {str(q.partname) for q in pkg.iter_parts()}
+            # the usual name when free: some readers look for /ppt/commentAuthors.xml by name
+            name = PackURI(partname) if partname not in taken else                 pe.new_partname(pkg, type("P", (), {"partname": PackURI(partname)})(), {})
+            part = XmlPart(name, content_type, pkg, parse_xml(empty.format(root_tag).encode("utf-8")))
+            owner.relate_to(part, reltype)
+            return part
+
+        authors = xml_part(self.prs.part, RT_AUTH, "/ppt/commentAuthors.xml", CT_AUTH, "cmAuthorLst")
+        root = authors._element
+        me = next((a for a in root.iter(f"{{{P}}}cmAuthor") if a.get("name") == str(author)), None)
+        if me is None:
+            ids = [int(a.get("id")) for a in root.iter(f"{{{P}}}cmAuthor")]
+            me = root.makeelement(f"{{{P}}}cmAuthor", {"id": str(max(ids + [0]) + 1), "name": str(author),
+                                                       "initials": initials, "lastIdx": "0", "clrIdx": str(len(ids))})
+            root.append(me)
+        idx = int(me.get("lastIdx", "0")) + 1
+        me.set("lastIdx", str(idx))
+        cms = xml_part(self.slide(slide).part, RT_CM, "/ppt/comments/comment1.xml", CT_CM, "cmLst")
+        if at is None and shape is not None:
+            sh = self.shape(slide, shape)
+            at = [sh.left / EMU_CM, sh.top / EMU_CM]
+        x, y = (at or [0, 0])
+        cm = cms._element.makeelement(f"{{{P}}}cm", {"authorId": me.get("id"), "idx": str(idx),
+                                                    "dt": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]})
+        pos = cm.makeelement(f"{{{P}}}pos", {"x": str(int(float(x) * 72 / 2.54 * 8)), "y": str(int(float(y) * 72 / 2.54 * 8))})
+        cm.append(pos)
+        t = cm.makeelement(f"{{{P}}}text", {})
+        t.text = _text(text)
+        cm.append(t)
+        cms._element.append(cm)
+        print(f"[deck] slide {slide}: comment by {author!r}" + (f" on {shape!r}" if shape is not None else ""))
+
     def place(self, slide: int, shape, box=None, left=None, top=None, width=None, height=None) -> None:
         """Move or resize a shape: box [left, top, width, height] or any of them, in cm."""
         sh = self.shape(slide, shape)
@@ -1139,7 +1200,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 # -- CLI -------------------------------------------------------------------------------------
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
-       "chart", "add_text", "notes", "place", "restore", "style", "remove", "fit", "fit_all")
+       "chart", "add_text", "notes", "comment", "place", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:
