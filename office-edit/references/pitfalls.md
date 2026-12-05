@@ -91,7 +91,7 @@ so de-duplicate by `cell._tc` when iterating.
 
 **There is no "duplicate slide" or "delete slide" API.** Use `pptx_edit.py duplicate` / `delete`:
 the copy gets its own charts and SmartArt (a chart edited on one slide must not change on the
-other), shares pictures, and leaves speaker notes behind; a deleted slide's part leaves the
+other), shares pictures, and takes the speaker notes along; a deleted slide's part leaves the
 file instead of staying orphaned in the zip, as removing only its `sldId` does.
 
 **Reading order ≠ shape order.** `slide.shapes` is z-order. Sort by `(top, left)` if you need

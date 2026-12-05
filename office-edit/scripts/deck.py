@@ -297,6 +297,7 @@ class Deck:
                     pe._set_rel(part, rId, rel.reltype, _copy_tree(rel.target_part, pkg, done), False)
             if scale != 1.0:
                 _scale_shapes(part._element, scale, dx, dy)
+            pe.copy_notes(s, part.slide)
             added.append(len(self.prs.slides))
             note = (f"its own design, layout {lay.name!r}" if keep_design else
                     f"layout {lay.name!r}" + ("" if lay.name == s.slide_layout.name else f" for {s.slide_layout.name!r}"))

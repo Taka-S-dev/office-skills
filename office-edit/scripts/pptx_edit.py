@@ -194,9 +194,31 @@ def cmd_duplicate(prs, a) -> bool:
             _set_rel(part, rId, rel.reltype, _copy_part(rel.target_part, prs.part.package, done), False)
         else:
             _set_rel(part, rId, rel.reltype, rel.target_part, False)
+    notes = copy_notes(src, part.slide)
     to = a.to or n + 1
     _move(prs, len(prs.slides), to)
-    print(f"[pptx_edit] slide {n} copied to slide {to} (speaker notes and comments are not copied)")
+    print(f"[pptx_edit] slide {n} copied to slide {to}" + (" with its speaker notes" if notes else "")
+          + " (comments are not copied)")
+    return True
+
+
+def copy_notes(src_slide, dst_slide) -> bool:
+    """Copy a slide's speaker notes, formatting included, into another slide. Links in the notes
+    keep their text but not their target (it belongs to the original notes page)."""
+    if not src_slide.has_notes_slide:
+        return False
+    sp = src_slide.notes_slide.notes_placeholder
+    if sp is None or not sp.text_frame.text.strip():
+        return False
+    dst = dst_slide.notes_slide.notes_placeholder
+    if dst is None:
+        return False
+    body = copy.deepcopy(sp._element.find("p:txBody", _NS))
+    for link in list(body.iter(f"{{{_A}}}hlinkClick", f"{{{_A}}}hlinkMouseOver")):
+        link.getparent().remove(link)
+    old = dst._element.find("p:txBody", _NS)
+    old.addprevious(body)
+    old.getparent().remove(old)
     return True
 
 

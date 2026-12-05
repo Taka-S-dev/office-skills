@@ -525,6 +525,11 @@ def deck_keep_design(d: Path) -> None:
           len(masters) == 2 and len(list(masters[1].slide_layouts)) == 2 and len(kept) == 3
           and len(ids) == len(set(ids)) and not [n for n, c in collections.Counter(names).items() if c > 1],
           f"masters {len(masters)} layouts {[len(list(m.slide_layouts)) for m in masters]} kept {len(kept)} ids {ids}")
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk2 = deck_mod.Deck(d / "sample.pptx")
+        got = dk2.insert_from(d / "layout.pptx", slides="1")
+    check("deck insert_from takes the speaker notes along",
+          dk2.slide(got[0]).notes_slide.notes_text_frame.text == "発表メモ", "")
     if have_powerpoint():
         o = pptx_power_open([out])
         check("PowerPoint opens a deck with a second design copied in", "OK" in o, o)
@@ -682,6 +687,11 @@ def pptx_layout(d: Path) -> None:
     titles = [s.shapes.title.text if s.shapes.title is not None else "" for s in prs.slides]
     check("pptx_edit duplicate / move / delete: the copy has its own chart, the deleted slide leaves the file",
           titles == ["グラフ", "売上の推移", "", "グラフ"] and len(slides) == 4 and len(charts) == 2, o + str(titles) + str(names))
+    dup = d / "dup_notes.pptx"
+    run(edit, deck, "--out", dup, "duplicate", "1")
+    p2 = Presentation(dup)
+    check("pptx_edit duplicate takes the speaker notes along",
+          p2.slides[1].has_notes_slide and p2.slides[1].notes_slide.notes_text_frame.text == "発表メモ", "")
     o = run(edit, work, "--no-backup", "text", "4", "--shape", "ph:1", "--text", "一つ目の要点\\n  下の段の説明\\n二つ目の要点")
     md = run(READ, work)
     check("pptx_edit text: one paragraph per line, two spaces of indent one level down",
