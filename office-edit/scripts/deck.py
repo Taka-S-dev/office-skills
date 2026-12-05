@@ -1027,13 +1027,27 @@ class Deck:
                 old = _render_file(Path(before), None, out / "before")
         if before:
             match = _match_slides(Path(before), self.prs)
+            # slides of the earlier version that no slide now came from: deleted, shown where they were
+            deleted = sorted(k for k in old if k not in set(match.values()))
             pngs, labels = [], []
+
+            def gone(upto):
+                while deleted and (upto is None or deleted[0] < upto):
+                    k = deleted.pop(0)
+                    pngs.extend([old[k], "(deleted: not in this version)"])
+                    labels.extend([f"was slide {k}", "deleted"])
+
+            n_deleted = len(deleted)
             for n in sorted(now):
                 was = match.get(n)
+                if was:
+                    gone(was)
                 pngs += [old.get(was) if was else None, now[n]]
                 labels += [f"was slide {was}" if was else "new slide", f"slide {n} now"]
+            gone(None)
             made = [_sheet(pngs, labels, out / "compare.png", cols=2)]
-            print(f"[deck] {out / 'compare.png'}: each slide as it was (left, found by its title and text) and now (right)")
+            print(f"[deck] {out / 'compare.png'}: each slide as it was (left, found by its title and text) and now "
+                  f"(right)" + (f"; {n_deleted} deleted slide(s) shown with an empty right side" if n_deleted else ""))
             return made
         made = [now[n] for n in sorted(now)]
         if sheet and made:
@@ -1129,16 +1143,17 @@ def _render_file(path: Path, want, out: Path) -> dict[int, Path]:
 
 
 def _sheet(pngs: list, labels: list[str], target: Path, cols: int, width: int = 480) -> Path:
-    """Pictures side by side with a label each; a missing slide is a grey box."""
+    """Pictures side by side with a label each. A missing slide is a grey box: None says it was
+    not in the earlier version, a string says what to write in the box instead."""
     from PIL import Image, ImageDraw
     thumbs = []
     for p in pngs:
-        if p is None:
-            thumbs.append(None)
+        if p is None or isinstance(p, str):
+            thumbs.append(p or None)
             continue
         with Image.open(p) as im:
             thumbs.append(im.convert("RGB").resize((width, int(width * im.height / im.width))))
-    h = max((t.height for t in thumbs if t is not None), default=270)
+    h = max((t.height for t in thumbs if t is not None and not isinstance(t, str)), default=270)
     rows = (len(thumbs) + cols - 1) // cols
     pad, lab = 8, 22
     sheet = Image.new("RGB", (cols * (width + pad) + pad, rows * (h + lab + pad) + pad), (90, 90, 90))
@@ -1151,9 +1166,9 @@ def _sheet(pngs: list, labels: list[str], target: Path, cols: int, width: int = 
     for k, (t, label) in enumerate(zip(thumbs, labels)):
         x, y = pad + (k % cols) * (width + pad), pad + (k // cols) * (h + lab + pad)
         draw.text((x + 2, y + 3), label, fill=(255, 255, 255), font=font)
-        if t is None:
+        if t is None or isinstance(t, str):
             draw.rectangle([x, y + lab, x + width, y + lab + h], fill=(150, 150, 150))
-            draw.text((x + 8, y + lab + 8), "(not in the earlier version)", fill=(0, 0, 0), font=font)
+            draw.text((x + 8, y + lab + 8), t or "(not in the earlier version)", fill=(0, 0, 0), font=font)
         else:
             sheet.paste(t, (x, y + lab))
     sheet.save(target)

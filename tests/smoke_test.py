@@ -982,6 +982,41 @@ def deck_sections_follow(d: Path) -> None:
         check("PowerPoint opens a deck whose sections followed a delete", "OK" in o, o)
 
 
+def deck_compare_deleted(d: Path) -> None:
+    """The before/after picture shows deleted slides too, each where it was, with an empty right
+    side; before, only the slides that remained were compared, so a deletion could not be seen."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    p = Presentation()
+    for t in ("One", "Two", "Three", "Four"):
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = t
+    src = d / "cmp_before.pptx"
+    p.save(src)
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        dk.delete("2,4")
+    seen = {}
+    real_render, real_sheet = deck_mod._render_file, deck_mod._sheet
+    deck_mod._render_file = lambda path, want, out: {i: Path(f"{out.name}-{i}.png")
+                                                     for i in range(1, len(Presentation(path).slides) + 1)}
+    deck_mod._sheet = lambda pngs, labels, target, cols, width=480: seen.update(pngs=pngs, labels=labels) or target
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            dk.render(d / "cmp", before=src)
+    finally:
+        deck_mod._render_file, deck_mod._sheet = real_render, real_sheet
+    check("deck render --before: deleted slides appear where they were, with nothing on the right",
+          seen.get("labels") == ["was slide 1", "slide 1 now", "was slide 2", "deleted",
+                                 "was slide 3", "slide 2 now", "was slide 4", "deleted"]
+          and seen["pngs"][3] == "(deleted: not in this version)", str(seen.get("labels")))
+    if have_powerpoint():
+        with contextlib.redirect_stdout(io.StringIO()):
+            made = dk.render(d / "cmp_real", before=src)
+        check("deck render --before draws compare.png with the deleted slides", made and made[0].exists(), str(made))
+
+
 def deck_sections_alt(d: Path) -> None:
     """build makes a PowerPoint section at each "#" heading and takes a picture's alt text from
     ![...]; --consistency lists pictures whose alt text is missing or only a file name."""
@@ -1896,6 +1931,7 @@ def main() -> int:
         slide_ranges(d)
         deck_relink(d)
         deck_sections_follow(d)
+        deck_compare_deleted(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

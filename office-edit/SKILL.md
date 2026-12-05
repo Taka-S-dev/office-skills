@@ -154,7 +154,8 @@ the request needs instead of what one command allows.
 3. `deck.py render new.pptx --out png/` writes `sheet.png`, every slide numbered in one picture:
    read that one image to see the whole deck. `--before old.pptx` writes `compare.png` with
    each slide as it was beside how it is now (paired by title and text, so inserted slides do
-   not shift the pairs): read it to confirm you changed what you meant and nothing else.
+   not shift the pairs; a deleted slide shows where it was, with an empty right side): read it
+   to confirm you changed what you meant and nothing else.
    Rendering needs PowerPoint; without it, rely on `inspect` and say the deck was not seen.
 
 Pick the way in that fits:
