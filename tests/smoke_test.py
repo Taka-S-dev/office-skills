@@ -1816,6 +1816,90 @@ def diff_formats(d: Path) -> None:
 
 
 
+def deck_parts(d: Path) -> None:
+    """Building without a template and drawing with deck alone: Deck.new gives a 16:9 deck whose
+    layouts fit it; add_shape and add_line draw without the theme's shadow, in theme colours, a
+    line attached to the shapes it joins; add_text takes a margin, anchor, line spacing and a
+    Latin-only font without turning Japanese into Mincho; add_slide keeps * when asked; order
+    moves a shape behind the others; a chart gets axis titles, no gridlines and a Japanese font;
+    the check names the deck saved and prints once."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    from pptx_edit import EditError
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    out = d / "parts.pptx"
+    built = io.StringIO()
+    with contextlib.redirect_stdout(built):
+        dk = deck_mod.Deck.new(out, size="16:9")
+        n = dk.add_slide(title="接続の流れ", layout="Title Only")
+        a = dk.add_shape(n, "round", [2, 5, 7, 3], text="クライアント", size=20)
+        b = dk.add_shape(n, "rect", [22, 5, 7, 3], fill="accent1", line="dark2", text="サーバー", color="light1")
+        ln = dk.add_line(n, a, b, color="accent1", width=2.5)
+        free = dk.add_line(n, (2, 15), (10, 15), arrow="both", dash="dash")
+        bg = dk.add_shape(n, "rect", [2, 10, 27, 5], fill="light2")
+        code = dk.add_text(n, "connect((struct sockaddr *)&addr, len);\n/* 失敗したら、もう一度 */", [2, 10, 27, 5],
+                           size=18, font="Consolas", margin=0, anchor="middle", line_spacing=1.2)
+        jp = dk.add_text(n, "日本語の本文", [2, 16, 10, 1.5], font="メイリオ")
+        dk.order(n, bg, "back")
+        n2 = dk.add_slide(title="Code", body="(struct sockaddr *) を *そのまま*", markup=False)
+        n3 = dk.add_slide(title="Plain", body="first\n\n  indented", plain=True)
+        n4 = dk.add_slide(title="往復時間", layout="Title Only")
+        ch = dk.add_chart(n4, [["", "つなぎ直す", "使い回す"], ["100回", 120, 8], ["800回", 950, 55]], box=[2, 5, 29, 12],
+                          x_title="やりとりの回数", y_title="ミリ秒", gridlines=False)
+        try:
+            dk.add_shape(n, "star", [1, 1, 1, 1])
+            refused = ""
+        except EditError as e:
+            refused = str(e)
+        dk.save()
+        rep = dk.check(engine="estimate")
+    p = Presentation(out)
+    s1 = p.slides[0]
+    lay_title = next(ph for ph in p.slide_layouts[0].placeholders if ph.placeholder_format.idx == 0)
+    check("Deck.new makes a 16:9 deck whose layouts were widened to it, saved where asked",
+          (p.slide_width, p.slide_height) == (deck_mod._cm(33.867), deck_mod._cm(19.05))
+          and lay_title.left + lay_title.width <= p.slide_width and lay_title.width > deck_mod._cm(25)
+          and not pptx_structure(out), str(pptx_structure(out)))
+    shp = {sh.shape_id: sh for sh in s1.shapes}
+    line_el = shp[ln]._element
+    check("add_shape and add_line draw without the theme's shadow, in theme colours; the line joins its shapes",
+          all(shp[k]._element.find("{http://schemas.openxmlformats.org/presentationml/2006/main}style") is None
+              for k in (a, b, ln, free, bg))
+          and shp[b].fill.fore_color.theme_color is not None and "stCxn" in line_el.xml and "endCxn" in line_el.xml
+          and line_el.find(f".//{A}tailEnd") is not None and shp[free]._element.find(f".//{A}headEnd") is not None
+          and shp[free]._element.find(f".//{A}prstDash") is not None and "star" in refused, refused)
+    tf = shp[code].text_frame
+    runs = [r for p_ in tf.paragraphs for r in p_.runs]
+    check("add_text: margin 0, anchor, line spacing; Consolas for Latin leaves Japanese alone; メイリオ sets both; "
+          "Japanese marked ja-JP",
+          tf.margin_left == 0 and tf.margin_top == 0 and str(tf.vertical_anchor).startswith("MIDDLE")
+          and tf.paragraphs[0].line_spacing == 1.2 and runs[0].font.name == "Consolas"
+          and runs[1]._r.find(f"{A}rPr/{A}ea") is None and runs[1]._r.find(f"{A}rPr").get("lang") == "ja-JP"
+          and shp[jp].text_frame.paragraphs[0].runs[0]._r.find(f"{A}rPr/{A}ea").get("typeface") == "メイリオ", "")
+    order = [sh.shape_id for sh in s1.shapes]
+    check("order puts a shape behind the others", order.index(bg) < order.index(a), str(order))
+    body2 = p.slides[n2 - 1].placeholders[1].text_frame.text
+    body3 = p.slides[n3 - 1].placeholders[1].text_frame.text
+    check("add_slide markup=False keeps the asterisks; plain=True keeps blank lines and leading spaces",
+          body2 == "(struct sockaddr *) を *そのまま*" and body3 == "first\n\n  indented", repr(body2) + repr(body3))
+    chart = next(sh for sh in p.slides[n4 - 1].shapes if sh.shape_id == ch).chart
+    rpr = chart._chartSpace.find(f".//{{http://schemas.openxmlformats.org/drawingml/2006/chart}}txPr//{A}defRPr")
+    check("add_chart: axis titles, no gridlines, Japanese labels in a Japanese font",
+          chart.category_axis.axis_title.text_frame.text == "やりとりの回数"
+          and chart.value_axis.axis_title.text_frame.text == "ミリ秒" and not chart.value_axis.has_major_gridlines
+          and rpr.get("lang") == "ja-JP" and rpr.find(f"{A}ea") is not None, "")
+    o = io.StringIO()
+    with contextlib.redirect_stdout(o):
+        print(repr(rep))
+    check("the check names the deck saved, and its result prints as one line",
+          "# pptx_check: parts.pptx" in built.getvalue() and o.getvalue().startswith("<pptx_check report:") and o.getvalue().count("\n") == 1, o.getvalue())
+    if have_powerpoint():
+        o = run(EDIT / "pptx_check.py", out, expect_ok=False)
+        check("pptx_check names the file it was given, and PowerPoint opens the deck built from blank",
+              "# pptx_check: parts.pptx" in o and "Status:" in o, o[-400:])
+
 
 def pptx_check_look(d: Path) -> None:
     """Things the layout check passes but a reader notices: a shadow from the theme's style
@@ -2819,6 +2903,7 @@ def main() -> int:
         groups_turned(d)
         deck_saved_twice(d)
         diff_formats(d)
+        deck_parts(d)
         pptx_check_look(d)
         if os.name == "nt":
             office_left_hidden(d)

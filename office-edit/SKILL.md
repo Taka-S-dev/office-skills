@@ -144,7 +144,8 @@ rather than guessing.
   Calibri and Japanese text looks wrong; set East Asian fonts explicitly (pitfalls.md).
 - **PowerPoint:** see the next section. Start from the user's template or an existing deck so
   the slides carry its fonts, colours and logo; never from a blank `Presentation()` when a
-  template exists.
+  template exists. With no template at all, `Deck.new("out.pptx", size="16:9")` gives a plain
+  deck of that size whose layouts fit it.
 
 ## PowerPoint: build and edit freely with deck.py
 
@@ -196,13 +197,14 @@ Pick the way in that fits:
   import sys; sys.path.insert(0, r"<skill>/scripts")
   from deck import Deck
   d = Deck("template.pptx", clear=True)   # clear: start without the template's sample slides
+  # no template: d = Deck.new("out.pptx", size="16:9")
   n = d.add_slide(title="売上の推移", body="前年比 12% 増\n新規顧客が牽引", picture="chart.png", notes="...")
   d.save("out.pptx"); d.check(render="png/")
   ```
 
 | Method (slide numbers from 1, positions in cm) | Does |
 |---|---|
-| `add_slide(title, body, layout="auto", at, subtitle, picture, table, notes)` | a slide in the template's layout for the content (title slide, content, two content, section, title only, or a layout name), filled; unused placeholders removed |
+| `add_slide(title, body, layout="auto", at, subtitle, picture, table, notes, markup=True, plain=False)` | a slide in the template's layout for the content (title slide, content, two content, section, title only, or a layout name), filled; unused placeholders removed; `markup=False` keeps `*` in code as written, `plain=True` keeps blank lines and leading spaces too |
 | `insert_from(path, slides="2-4", at, keep_design=False)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; `keep_design=True` keeps the other deck's look (its master, the layouts used and its theme come along); another slide size is scaled and centred |
 | `paste_shapes(n, path, from_slide=1, shapes=None, box=None / into=shape)` | shapes of another deck's slide (a diagram drawn elsewhere, a figure block) onto slide n, with their pictures, charts and links; ids made unique, connectors stay attached; with a box (or `"free"`, or a shape's box) they are scaled together to fit, text sizes too; theme colours take this deck's theme |
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
@@ -211,13 +213,15 @@ Pick the way in that fits:
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape, alt=..., refit=False)` | proportions kept; `replace` swaps the image and keeps how the picture is shown; `alt` is what a screen reader says (代替テキスト; in an outline, the text in `![...]`) |
 | `sections([(name, first slide), ...])` | PowerPoint's sections in the slide list (an outline makes one at each `#` heading); `sections()` reads them |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
-| `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
-| `add_text(n, text, box, size, bold, color, align)` | a text box |
+| `add_chart(n, rows, kind, box, title, legend, legend_position, labels, x_title, y_title, gridlines)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
+| `add_text(n, text, box, size, bold, color, align, font, east_asian, margin, anchor, line_spacing)` | a text box; `margin=0` lines its text up with the box edge (as a title's); `anchor` "top"/"middle"/"bottom"; a Latin-only `font` (Consolas) leaves Japanese in the theme's font; Japanese is marked ja-JP so PowerPoint keeps 、。 off a line's start |
+| `add_shape(n, kind, box, fill="light2", line=None, text=...)`, `add_line(n, start, end, color, width, arrow="end", dash)` | a shape (rect, round, oval, diamond, triangle, chevron, arrow, callout) or a line, drawn without the theme's shadow, in theme colours; a line's ends are (x, y) in cm or shapes it stays attached to |
+| `order(n, shape, "front" / "back" / "forward" / "backward")` | stacking order: a background box behind the text on it |
 | `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)`, `fit_all(slides, min_size=12)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
 | `restore(n, shape)` | a moved placeholder back to its layout's position and size |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
 | `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
-| `check(slides, render)`, `render(out, slides, before)` | the layout check; slide pictures, one sheet of all, before/after |
+| `check(slides, render)`, `render(out, slides, before)` | the layout check, named after the deck last saved; slide pictures, one sheet of all, before/after |
 | `story(as_data=False)` | the deck as a story and its duplicates, numbering, agenda and term-order findings (as `pptx_story.py`) |
 
 Colours are `"RRGGBB"` or a theme colour: `accent1` to `accent6`, `dark1`, `light1`, `dark2`, `light2`.

@@ -110,7 +110,36 @@ class Deck:
         self.path = Path(path)
         if not self.path.exists():
             raise EditError(f"file not found: {self.path}")
-        self.prs = Presentation(self.path)
+        self._setup(Presentation(self.path), clear)
+
+    SIZES = {"16:9": (33.867, 19.05), "4:3": (25.4, 19.05), "16:10": (30.48, 19.05), "a4": (27.517, 19.05)}
+
+    @classmethod
+    def new(cls, path, size="16:9") -> "Deck":
+        """A deck with no template: python-pptx's plain one, set to `size` ("16:9", "4:3",
+        "16:10", "a4" or (width, height) in cm), its layouts' placeholders stretched to the new
+        width. `path` is where save() writes; nothing is written before. Use the user's template
+        whenever there is one: this is for when there is none."""
+        from pptx import Presentation
+        if isinstance(size, str):
+            if size.lower() not in cls.SIZES:
+                raise EditError(f"size {size!r}: give one of {', '.join(cls.SIZES)} or (width, height) in cm")
+            size = cls.SIZES[size.lower()]
+        prs = Presentation()
+        sx = _cm(size[0]) / prs.slide_width
+        sy = _cm(size[1]) / prs.slide_height
+        prs.slide_width, prs.slide_height = _cm(size[0]), _cm(size[1])
+        for el in [prs.slide_master._element] + [lay._element for lay in prs.slide_layouts]:
+            _stretch(el, sx, sy)
+        d = cls.__new__(cls)
+        d.path = Path(path)
+        d._setup(prs, False)
+        print(f"[deck] new deck, {size[0]:g} x {size[1]:g} cm, saved to {d.path} by save()")
+        return d
+
+    def _setup(self, prs, clear: bool) -> None:
+        self.prs = prs
+        self._saved = None
         self._footers = _footer_models(self.prs)   # read before any slide is removed
         if clear and len(self.prs.slides):
             lst = self.prs.slides._sldIdLst
@@ -184,10 +213,12 @@ class Deck:
     # -- slides ------------------------------------------------------------------------------
 
     def add_slide(self, title=None, body=None, layout="auto", at=None, subtitle=None, picture=None, alt=None,
-                  table=None, notes=None, keep_empty: bool = False, chart=None, chart_type: str = "column") -> int:
+                  table=None, notes=None, keep_empty: bool = False, chart=None, chart_type: str = "column",
+                  markup: bool = True, plain: bool = False) -> int:
         """A new slide in one of the deck's layouts, filled. body: lines, two spaces of indent
         per bullet level. picture: beside the text, or filling the content area alone. table:
-        rows (lists of cell texts, the first row the header). Returns its number."""
+        rows (lists of cell texts, the first row the header). markup=False keeps * as written (code);
+        plain=True also keeps blank lines and leading spaces, no bullet levels. Returns its number."""
         if layout == "auto":
             if subtitle is not None and body is None and picture is None and table is None:
                 layout = "title_slide"
@@ -223,7 +254,7 @@ class Deck:
         text = subtitle if subtitle is not None else body
         text_ph = next((p for p in content if p.placeholder_format.type in (P.SUBTITLE, P.BODY, P.OBJECT)), None)
         if text is not None and text_ph is not None:
-            self._fill(n, text_ph, _text(text))
+            self._fill(n, text_ph, _text(text), markup, plain)
             used.add(text_ph.placeholder_format.idx)
         free = [p for p in content if p.placeholder_format.idx not in used]
         gap = _cm(0.3)
@@ -619,11 +650,14 @@ class Deck:
             Path(f.name).unlink()
 
     def add_chart(self, slide: int, rows, kind: str = "column", box="free", title=None,
-                  number_format=None, legend=None, labels=None) -> int:
+                  number_format=None, legend=None, labels=None, x_title=None, y_title=None,
+                  gridlines=None, legend_position="bottom") -> int:
         """A chart PowerPoint can edit (its data opens in Excel), in the deck's theme colours.
         rows: the corner cell and series names, then one row per category ("月,売上,利益" /
         "4月,120,30"). kind: column, bar, stacked, stacked_bar, line, pie, doughnut, area.
         A legend shows when there is more than one series (or for a pie); a pie shows percentages.
+        legend / labels: True or False to choose; legend_position: "bottom", "right", "top", "left".
+        x_title, y_title: the axis titles; gridlines: False removes the value axis's lines.
         Returns the chart's shape id."""
         from pptx.chart.data import CategoryChartData
         from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
@@ -649,12 +683,34 @@ class Deck:
         frame = self.slide(slide).shapes.add_chart(kinds[kind], l, t, w, h, data)
         chart = frame.chart
         chart.font.size = Pt(12)
+        if any(_JA.search(c) for r in rows for c in r) or (title and _JA.search(str(title))):
+            # without a Japanese language and typeface, PowerPoint draws some kanji (回) as boxes
+            rpr = chart._chartSpace.find(".//c:txPr//a:defRPr", {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart",
+                                                                 "a": _NS["a"]})
+            rpr.set("lang", "ja-JP")
+            face = self.theme()["fonts"]["body"]["east_asian"]
+            face = "Yu Gothic" if not face or face == "Office default" else face   # what Japanese Office uses then
+            ea = rpr.makeelement(f"{{{_NS['a']}}}ea", {"typeface": face})
+            pe._insert_in_order(rpr, ea, pe._RPR_ORDER)
         series_n = len(head) - 1
         show_legend = legend if legend is not None else (series_n > 1 or kind in ("pie", "doughnut"))
         chart.has_legend = bool(show_legend)
         if show_legend:
-            chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+            places = {"bottom": XL_LEGEND_POSITION.BOTTOM, "right": XL_LEGEND_POSITION.RIGHT,
+                      "top": XL_LEGEND_POSITION.TOP, "left": XL_LEGEND_POSITION.LEFT}
+            if legend_position not in places:
+                raise EditError(f"legend_position {legend_position!r}: choose from {', '.join(places)}")
+            chart.legend.position = places[legend_position]
             chart.legend.include_in_layout = False
+        if kind not in ("pie", "doughnut"):
+            for axis, name in ((chart.category_axis, x_title), (chart.value_axis, y_title)):
+                if name:
+                    axis.has_title = True
+                    axis.axis_title.text_frame.text = str(name)
+            if gridlines is not None:
+                chart.value_axis.has_major_gridlines = bool(gridlines)
+        elif x_title or y_title or gridlines is not None:
+            raise EditError("a pie or doughnut chart has no axes: leave out x_title, y_title and gridlines")
         if title:
             chart.has_title = True
             chart.chart_title.text_frame.text = str(title)
@@ -674,9 +730,15 @@ class Deck:
               f"{l / EMU_CM:.1f},{t / EMU_CM:.1f} cm")
         return frame.shape_id
 
-    def add_text(self, slide: int, text, box, size=None, bold=None, color=None, align=None) -> int:
-        """A text box at box [left, top, width, height] in cm; returns its shape id."""
-        from pptx.enum.text import PP_ALIGN
+    def add_text(self, slide: int, text, box, size=None, bold=None, color=None, align=None, font=None,
+                 margin=None, anchor=None, line_spacing=None, east_asian=None) -> int:
+        """A text box at box [left, top, width, height] in cm; returns its shape id. font: the
+        typeface (see style(): a Latin-only font leaves Japanese alone; east_asian sets the Japanese
+        one); margin: the inner margin in cm, one number or [left, top,
+        right, bottom] (0 lines the text up with the box's edge, as a title's left edge);
+        anchor: "top", "middle" or "bottom"; line_spacing: a multiple such as 1.2. Japanese text
+        is marked as Japanese, so PowerPoint keeps 、 and 。 off the start of a line."""
+        _text_box_args(align, anchor)
         if box == "free":
             box = self.free_area(slide)
         tb = self.slide(slide).shapes.add_textbox(*(_cm(v) for v in box))
@@ -686,11 +748,119 @@ class Deck:
         tf.text = lines[0]
         for line in lines[1:]:
             tf.add_paragraph().text = line
-        if align:
-            for p in tf.paragraphs:
-                p.alignment = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}[align]
-        self.style(slide, str(tb.shape_id), size=size, bold=bold, color=color)
+        _format_text(tf, align=align, margin=margin, anchor=anchor, line_spacing=line_spacing)
+        self.style(slide, str(tb.shape_id), size=size, bold=bold, color=color, font=font, east_asian=east_asian)
         return tb.shape_id
+
+    def add_shape(self, slide: int, kind: str, box, fill="light2", line=None, line_width=1.0, text=None,
+                  size=None, bold=None, color="dark1", font=None, align="center", anchor="middle", margin=None,
+                  east_asian=None) -> int:
+        """A shape drawn without the theme's shadow: kind "rect", "round" (rounded corners),
+        "oval", "diamond", "triangle", "chevron", "arrow" (a block arrow pointing right) or
+        "callout". fill and line: a theme colour name ("accent1", "light2"), "RRGGBB", or None
+        for none; line_width in pt. text inside it, centred unless told. Returns its shape id."""
+        from pptx.enum.shapes import MSO_SHAPE
+        from pptx.util import Pt
+        kinds = {"rect": MSO_SHAPE.RECTANGLE, "round": MSO_SHAPE.ROUNDED_RECTANGLE, "oval": MSO_SHAPE.OVAL,
+                 "diamond": MSO_SHAPE.DIAMOND, "triangle": MSO_SHAPE.ISOSCELES_TRIANGLE, "chevron": MSO_SHAPE.CHEVRON,
+                 "arrow": MSO_SHAPE.RIGHT_ARROW, "callout": MSO_SHAPE.RECTANGULAR_CALLOUT}
+        if kind not in kinds:
+            raise EditError(f"shape kind {kind!r}: choose from {', '.join(kinds)}")
+        _text_box_args(align, anchor)
+        if box == "free":
+            box = self.free_area(slide)
+        sh = self.slide(slide).shapes.add_shape(kinds[kind], *(_cm(v) for v in box))
+        _plain_style(sh)
+        if fill:
+            sh.fill.solid()
+            _set_color(sh.fill.fore_color, fill)
+        else:
+            sh.fill.background()
+        if line:
+            _set_color(sh.line.color, line)
+            sh.line.width = Pt(float(line_width))
+        else:
+            sh.line.fill.background()
+        if text is not None:
+            tf = sh.text_frame
+            tf.word_wrap = True
+            lines = _text(text).split("\n")
+            tf.text = lines[0]
+            for ln in lines[1:]:
+                tf.add_paragraph().text = ln
+            _format_text(tf, align=align, margin=margin, anchor=anchor)
+            self.style(slide, str(sh.shape_id), size=size, bold=bold, color=color, font=font, east_asian=east_asian)
+        print(f"[deck] slide {slide}: {kind} {sh.shape_id} at {box[0]:g},{box[1]:g} cm, {box[2]:g} x {box[3]:g} cm")
+        return sh.shape_id
+
+    def add_line(self, slide: int, start, end, color="dark1", width=1.5, arrow="end", dash=None) -> int:
+        """A straight line from start to end, each (x, y) in cm or a shape (id or name): a shape
+        end is attached to the middle of the shape's side that faces the other end, so the line
+        follows the shape when it moves. arrow: "end", "start", "both" or None. dash: None,
+        "dash" or "dot". Drawn without the theme's shadow. Returns its shape id."""
+        from pptx.enum.shapes import MSO_CONNECTOR
+        from pptx.util import Pt
+        if arrow not in ("end", "start", "both", None):
+            raise EditError(f"arrow {arrow!r}: give 'end', 'start', 'both' or None")
+        if dash not in (None, "dash", "dot"):
+            raise EditError(f"dash {dash!r}: give None, 'dash' or 'dot'")
+        sl = self.slide(slide)
+
+        def centre(p):
+            if isinstance(p, (list, tuple)):
+                return None, (_cm(p[0]), _cm(p[1]))
+            sh = self.shape(slide, p)
+            return sh, (sh.left + sh.width / 2, sh.top + sh.height / 2)
+        a_sh, a_mid = centre(start)
+        b_sh, b_mid = centre(end)
+
+        def side(sh, toward):
+            """The connection site (0 top, 1 left, 2 bottom, 3 right) of a shape facing a point."""
+            cx, cy = sh.left + sh.width / 2, sh.top + sh.height / 2
+            dx, dy = (toward[0] - cx) / max(sh.width, 1), (toward[1] - cy) / max(sh.height, 1)
+            if abs(dx) >= abs(dy):
+                return (3, (sh.left + sh.width, cy)) if dx > 0 else (1, (sh.left, cy))
+            return (2, (cx, sh.top + sh.height)) if dy > 0 else (0, (cx, sh.top))
+        a_site, a_pt = side(a_sh, b_mid) if a_sh is not None else (None, a_mid)
+        b_site, b_pt = side(b_sh, a_mid) if b_sh is not None else (None, b_mid)
+        ln = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, int(a_pt[0]), int(a_pt[1]), int(b_pt[0]), int(b_pt[1]))
+        if a_sh is not None:
+            ln.begin_connect(a_sh, a_site)
+        if b_sh is not None:
+            ln.end_connect(b_sh, b_site)
+        _plain_style(ln)
+        _set_color(ln.line.color, color)
+        ln.line.width = Pt(float(width))
+        lnel = ln.line._get_or_add_ln()
+        if dash:
+            pd = lnel.makeelement(f"{{{_NS['a']}}}prstDash", {"val": {"dash": "dash", "dot": "sysDot"}[dash]})
+            lnel.append(pd)
+        for tag, on in (("headEnd", arrow in ("start", "both")), ("tailEnd", arrow in ("end", "both"))):
+            if on:
+                lnel.append(lnel.makeelement(f"{{{_NS['a']}}}{tag}", {"type": "triangle", "w": "med", "len": "med"}))
+        print(f"[deck] slide {slide}: line {ln.shape_id}" + (f" with an arrow at the {arrow}" if arrow else ""))
+        return ln.shape_id
+
+    def order(self, slide: int, shape, where: str = "front") -> None:
+        """Put a shape in front of or behind the others on its slide (or in its group):
+        where "front", "back", "forward" (one step) or "backward" (one step)."""
+        if where not in ("front", "back", "forward", "backward"):
+            raise EditError(f"order {where!r}: give 'front', 'back', 'forward' or 'backward'")
+        sh = self.shape(slide, shape)
+        el = sh._element
+        parent = el.getparent()
+        drawn = [c for c in parent if c.tag.rsplit("}", 1)[-1] in ("sp", "pic", "graphicFrame", "grpSp", "cxnSp", "contentPart")]
+        k = drawn.index(el)
+        to = {"front": len(drawn) - 1, "back": 0, "forward": min(k + 1, len(drawn) - 1), "backward": max(k - 1, 0)}[where]
+        if to == k:
+            return
+        parent.remove(el)
+        drawn.pop(k)
+        if to >= len(drawn):
+            drawn[-1].addnext(el)
+        else:
+            drawn[to].addprevious(el)
+        print(f"[deck] slide {slide}: {sh.name!r} moved to the {where}")
 
     def sections(self, plan=None) -> list[tuple[str, int]]:
         """The deck's sections as [(name, first slide)]; with plan, replace them: a list of
@@ -820,10 +990,13 @@ class Deck:
               f"{l / EMU_CM:.1f},{t / EMU_CM:.1f} cm, {w / EMU_CM:.1f} x {h / EMU_CM:.1f} cm"
               + (" (inside a group)" if groups else ""))
 
-    def style(self, slide: int, shape, size=None, bold=None, color=None, font=None) -> None:
-        """Font size (pt), bold, colour and typeface (Latin and Japanese) of every run in a shape,
-        table cells included. colour: "RRGGBB", or a colour of the template's theme ("accent1" to
-        "accent6", "dark1", "light1", "dark2", "light2"; see theme()), which keeps the deck's look."""
+    def style(self, slide: int, shape, size=None, bold=None, color=None, font=None, east_asian=None) -> None:
+        """Font size (pt), bold, colour and typeface of every run in a shape, table cells
+        included. colour: "RRGGBB", or a colour of the template's theme ("accent1" to "accent6",
+        "dark1", "light1", "dark2", "light2"; see theme()), which keeps the deck's look. font sets
+        the Latin typeface, and the Japanese one too when it has Japanese letters (メイリオ, Yu
+        Gothic); a Latin-only font such as Consolas leaves Japanese in the theme's font instead of
+        falling back to Mincho. east_asian sets the Japanese typeface on its own."""
         from pptx.util import Pt
         sh = shape if not isinstance(shape, (str, int)) else self.shape(slide, shape)
         frames = [sh.text_frame] if sh.has_text_frame else []
@@ -840,12 +1013,14 @@ class Deck:
                         _set_color(r.font.color, color)
                     if font:
                         r.font.name = font
+                    ja = east_asian or (font if font and _japanese_font(font) else None)
+                    if ja:
                         rpr = r._r.get_or_add_rPr()
                         ea = rpr.find("a:ea", _NS)
                         if ea is None:
                             ea = rpr.makeelement("{%s}ea" % _NS["a"], {})
-                            rpr.append(ea)
-                        ea.set("typeface", font)
+                            pe._insert_in_order(rpr, ea, pe._RPR_ORDER)
+                        ea.set("typeface", ja)
 
     def restore(self, slide: int, shape) -> None:
         """Put a placeholder back where its layout places it, at the layout's size (it was moved
@@ -921,13 +1096,14 @@ class Deck:
 
     def save(self, out=None, backup: bool = True) -> Path:
         target = Path(out) if out else self.path
+        self._saved = target
         if sync_sections(self.prs):
             print("[deck] sections updated to follow the slides")
         renumber_slides(self.prs)                # no two slide files of one name in the saved deck
         broken = pe.new_problems(self.prs, self._integrity)
         if broken:
             raise EditError("not written: the edits would leave the deck broken inside: " + "; ".join(broken))
-        if target.resolve() == self.path.resolve() and backup:
+        if target.resolve() == self.path.resolve() and backup and self.path.exists():
             bak = self.path.with_suffix(self.path.suffix + ".bak")
             if not bak.exists():
                 shutil.copyfile(self.path, bak)
@@ -1126,7 +1302,8 @@ class Deck:
         edges that almost line up. Prints the report and returns it."""
         import pptx_check as pc
         with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td) / (self.path.stem + "_check.pptx")
+            # named after the deck last saved, else the file opened: what the report is about
+            tmp = Path(td) / (self._saved or self.path).name
             self.prs.save(tmp)
             only = pc.parse_slides(str(slides), len(self.prs.slides)) if slides else None
             rep = pc.check(tmp, only, engine, Path(render) if render else None)
@@ -1148,8 +1325,8 @@ _THEME = {"dark1": "DARK_1", "light1": "LIGHT_1", "dark2": "DARK_2", "light2": "
 # them again with slide() and shape().
 
 _CHANGES = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
-            "add_table", "chart", "add_chart", "add_text", "sections", "notes", "comment", "place", "style",
-            "restore", "remove", "fit", "fit_all")
+            "add_table", "chart", "add_chart", "add_text", "add_shape", "add_line", "order", "sections", "notes",
+            "comment", "place", "style", "restore", "remove", "fit", "fit_all")
 
 
 def _all_or_nothing(fn):
@@ -1173,6 +1350,69 @@ def _all_or_nothing(fn):
 
 for _name in _CHANGES:
     setattr(Deck, _name, _all_or_nothing(getattr(Deck, _name)))
+
+
+def _stretch(el, sx: float, sy: float) -> None:
+    """Scale the boxes of the shapes in a master or layout (a new slide size)."""
+    for x in el.iter(f"{{{_NS['a']}}}xfrm", f"{{{_NS['p']}}}xfrm"):
+        off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
+        if off is not None:
+            off.set("x", str(int(int(off.get("x")) * sx)))
+            off.set("y", str(int(int(off.get("y")) * sy)))
+        if ext is not None:
+            ext.set("cx", str(int(int(ext.get("cx")) * sx)))
+            ext.set("cy", str(int(int(ext.get("cy")) * sy)))
+
+
+def _plain_style(sh) -> None:
+    """Take the theme's style off a shape python-pptx drew: it brings the theme's shadow (and a
+    fill and outline the caller sets anyway)."""
+    st = sh._element.find("p:style", _NS)
+    if st is not None:
+        sh._element.remove(st)
+
+
+_JA_FONTS = ("meiryo", "yu ", "yu gothic", "yu mincho", "ms ", "biz ud", "noto sans jp", "noto serif jp",
+             "noto sans cjk", "hiragino", "ipa", "udデジタル", "游", "メイリオ", "ｍｓ")
+
+
+def _japanese_font(name: str) -> bool:
+    """Whether a typeface has Japanese letters (by its name: a Japanese name, or a known family)."""
+    low = name.strip().lower()
+    return bool(_JA.search(name)) or low.startswith(_JA_FONTS)
+
+
+def _text_box_args(align, anchor) -> None:
+    if align not in (None, "left", "center", "right"):
+        raise EditError(f"align {align!r}: give 'left', 'center' or 'right'")
+    if anchor not in (None, "top", "middle", "bottom"):
+        raise EditError(f"anchor {anchor!r}: give 'top', 'middle' or 'bottom'")
+
+
+_JA = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uff00-\uffef]")
+
+
+def _format_text(tf, align=None, margin=None, anchor=None, line_spacing=None) -> None:
+    """Alignment, inner margin (cm), vertical anchor and line spacing of a new text frame; runs
+    holding Japanese are marked as Japanese (lang ja-JP), which is what turns on PowerPoint's
+    Japanese line-break rules for them."""
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    if margin is not None:
+        m = [margin] * 4 if isinstance(margin, (int, float)) else list(margin)
+        if len(m) != 4:
+            raise EditError("margin: one number, or [left, top, right, bottom] in cm")
+        tf.margin_left, tf.margin_top, tf.margin_right, tf.margin_bottom = (_cm(v) for v in m)
+    if anchor:
+        tf.vertical_anchor = {"top": MSO_ANCHOR.TOP, "middle": MSO_ANCHOR.MIDDLE, "bottom": MSO_ANCHOR.BOTTOM}[anchor]
+    for p in tf.paragraphs:
+        if align:
+            p.alignment = {"left": PP_ALIGN.LEFT, "center": PP_ALIGN.CENTER, "right": PP_ALIGN.RIGHT}[align]
+        if line_spacing:
+            p.line_spacing = float(line_spacing)
+        for r in p.runs:
+            if _JA.search(r.text):
+                r._r.get_or_add_rPr().set("lang", "ja-JP")
+                r._r.get_or_add_rPr().set("altLang", "en-US")
 
 
 def _set_color(color_format, value) -> None:
@@ -1544,7 +1784,8 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 # -- CLI -------------------------------------------------------------------------------------
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
-       "add_table", "add_chart", "chart", "add_text", "notes", "comment", "sections", "place", "restore", "style", "remove", "fit", "fit_all")
+       "add_table", "add_chart", "chart", "add_text", "add_shape", "add_line", "order", "notes", "comment", "sections",
+       "place", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:
