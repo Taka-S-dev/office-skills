@@ -556,7 +556,9 @@ class Deck:
 
     def add_table(self, slide: int, rows, box=None, size=None) -> None:
         """A new table in the deck's table style; box in cm (default: the slide's content area).
-        The first row is the header. Font size follows the row count unless size is given."""
+        The first row is the header. The font size is the largest of 14, 12 and 10 pt whose rows
+        fit the box's height (fewer sizes for many rows) unless size is given; a table that does
+        not fit even at 10 pt is placed and said to run below the box."""
         from pptx.util import Pt
         rows = [[str(c) for c in r] for r in rows]
         if not rows:
@@ -565,8 +567,16 @@ class Deck:
             box = self.free_area(slide)
         ncols = max(len(r) for r in rows)
         l, t, w, h = (_cm(v) for v in box) if box else (_cm(1.5), _cm(4), self.prs.slide_width - _cm(3), self.prs.slide_height - _cm(5.5))
-        size = size or (14 if len(rows) <= 8 else 12 if len(rows) <= 12 else 10)
+        # the box's height is a limit: the largest size whose rows fit in it, never below 10 pt
+        fits = [s for s in (14, 12, 10) if len(rows) * int(Pt(s * 2.0)) <= h]
+        given = size is not None
+        size = size or min(14 if len(rows) <= 8 else 12 if len(rows) <= 12 else 10, fits[0] if fits else 10)
         row_h = int(Pt(size * 2.0))
+        if row_h * len(rows) > h:
+            print(f"[deck] slide {slide}: the table's {len(rows)} rows need {row_h * len(rows) / EMU_CM:.1f} cm at {size} pt"
+                  f"{'' if given else ' (the smallest size used)'}, the box is {h / EMU_CM:.1f} cm high, so the table "
+                  "runs below it: give a taller box, split the rows over two slides (repeat the header row), "
+                  "or pass a smaller size")
         frame = self.slide(slide).shapes.add_table(len(rows), ncols, l, t, w, row_h * len(rows))
         tbl = frame.table
         for r, values in enumerate(rows):

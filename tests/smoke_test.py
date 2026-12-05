@@ -1270,7 +1270,18 @@ def deck_nothing_dropped(d: Path) -> None:
         levels[name] = [(len(x) - len(x.lstrip())) // 2 for x in body]
     check("deck build: bullets nest by indent, two spaces a level, four, or three under a number",
           levels == {"two": [0, 1, 2, 3, 4], "four": [0, 1, 2, 1, 0], "numbered": [0, 1, 0]}, str(levels))
-
+    p = Presentation()
+    p.save(d / "tbox.pptx")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        dk = deck_mod.Deck(d / "tbox.pptx")
+        dk.add_slide(title="T")
+        dk.add_table(1, [["A", "B"]] + [["x", "y"]] * 7, box=[2, 4, 12, 6])
+        dk.add_table(1, [["A", "B"]] + [["x", "y"]] * 7, box=[2, 11, 12, 1])
+    tables = [sh for sh in dk.slide(1).shapes if sh.has_table]
+    check("deck add_table: the box's height picks the type size the rows fit at; a box too low is said, with what to do",
+          tables[0].height <= Cm(6) and "runs below it" in buf.getvalue() and "split the rows" in buf.getvalue()
+          and buf.getvalue().count("runs below it") == 1, buf.getvalue())
 
 
 def pptx_check_scope(d: Path) -> None:
