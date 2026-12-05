@@ -20,9 +20,10 @@ saving if anything will read the values programmatically, and always run it to c
 - Conditional formatting and data validation usually survive, but check after saving.
 - Comments survive; threaded comments (the newer kind) are converted to legacy notes.
 
-When a workbook contains any of the above and the edit is small, prefer touching the XML
-directly or editing via Excel COM (PowerShell `New-Object -ComObject Excel.Application`), both
-of which keep everything else intact.
+When a workbook contains any of the above, write cells with `xlsx_set.py`: it edits the sheet's
+XML and copies every other part unchanged. For edits it does not cover (inserting rows,
+formatting), use Excel COM (PowerShell `New-Object -ComObject Excel.Application`), which also
+keeps everything else intact.
 
 **Dates.** A cell shows "2026/10/17" but openpyxl gives `datetime`. Write back `datetime`
 objects, not strings, or Excel will treat them as text and sorting/formulas break.

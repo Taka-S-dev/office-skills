@@ -44,9 +44,10 @@ rather than guessing.
    relevant sheet/slide) so you know what is there: hidden sheets, formulas, headers, notes.
    For Excel, the `--outline` output ends with an `Objects:` line that lists charts, images,
    macros, pivots and the like found in the file, because openpyxl drops some of those on save
-   (see `references/pitfalls.md`, Excel section). If it says anything other than "none" and the
-   edit is small, consider editing through Excel COM instead, or verify those objects survived
-   after saving.
+   (see `references/pitfalls.md`, Excel section). `xlsx_set.py` does not use openpyxl to save:
+   it changes only the cells it is given, so those objects stay. If you write your own openpyxl
+   script for a book whose line says anything other than "none", edit through Excel COM instead,
+   or verify those objects survived after saving.
 
 2. **Never edit the only copy.** Work on a copy or let the scripts write a `.bak`. If the user
    has the file open in Office, saving fails with `PermissionError`; ask them to close it.
@@ -64,7 +65,7 @@ rather than guessing.
    | PowerPoint: place a picture inside a shape's box or a box in cm, or swap a picture, proportions kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` |
    | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
-   | Set cells or formulas in Excel | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
+   | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
    | PDF: merge / split / extract pages / rotate | `python <skill>/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf`, `split a.pdf --at 4,9 --outdir parts/`, `extract a.pdf --pages 2,5-7 --out x.pdf` |
    | PDF: set bookmarks (しおり) from a text outline | `python <skill>/scripts/pdf_tool.py bookmarks a.pdf --set toc.txt --out b.pdf` (format in the script's help) |

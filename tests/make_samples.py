@@ -114,6 +114,35 @@ def inject_parts(pkg: Path, parts: dict[str, str], rels: dict[str, str], content
     shutil.move(tmp, pkg)
 
 
+# --- shared.xlsx: what Excel writes that a cell edit must keep working: a formula filled down
+# (stored once and shared), a table, a calculation chain ---
+import re
+import zipfile
+from openpyxl.worksheet.table import Table
+sw = openpyxl.Workbook(); sws = sw.active; sws.title = "明細"
+sws.append(["商品", "単価", "税込"])
+for i, (n, p) in enumerate([("りんご", 100), ("みかん", 200), ("ぶどう", 300)], start=2):
+    sws.append([n, p, f"=B{i}*1.1"])
+sws["A6"] = "合計"; sws["C6"] = "=SUM(C2:C4)"
+sws.merge_cells("E1:F1"); sws["E1"] = "備考"
+sws.add_table(Table(displayName="明細表", ref="A1:C4"))
+sw.save(out / "shared.xlsx")
+with zipfile.ZipFile(out / "shared.xlsx") as z:
+    files = {n: z.read(n) for n in z.namelist()}
+sheet = files["xl/worksheets/sheet1.xml"].decode()
+sheet = re.sub(r"<f>B2\*1\.1</f>", '<f t="shared" ref="C2:C4" si="0">B2*1.1</f>', sheet)
+sheet = re.sub(r"<f>B[34]\*1\.1</f>", '<f t="shared" si="0"/>', sheet)
+files["xl/worksheets/sheet1.xml"] = sheet.encode()
+with zipfile.ZipFile(out / "shared.xlsx", "w", zipfile.ZIP_DEFLATED) as z:
+    for n, b in files.items():
+        z.writestr(n, b)
+inject_parts(out / "shared.xlsx",
+    parts={"xl/calcChain.xml": '<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                               '<c r="C2" i="1"/><c r="C3"/><c r="C4"/><c r="C6"/></calcChain>'},
+    rels={"xl/_rels/workbook.xml.rels": '<Relationship Id="rIdCC" Type="http://schemas.openxmlformats.org/'
+                                        'officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/>'},
+    content_types=[("xl/calcChain.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml")])
+
 # --- review fixtures: tracked changes and comments (kept separate so Excel/Word never open them) ---
 import docx
 from docx.oxml import OxmlElement

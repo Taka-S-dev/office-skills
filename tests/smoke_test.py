@@ -74,6 +74,54 @@ def have_powerpoint() -> bool:
         capture_output=True, text=True).stdout.strip() == "y"
 
 
+def have_excel() -> bool:
+    return os.name == "nt" and subprocess.run(
+        ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject Excel.Application).Quit();'y'}catch{'n'}"],
+        capture_output=True, text=True).stdout.strip() == "y"
+
+
+def excel_reads(path: Path, cells: list[str]) -> str:
+    """Open the book in Excel (which refuses a damaged file when it may not ask) and print
+    formula and value of each cell, after Excel's own recalculation."""
+    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $x=New-Object -ComObject Excel.Application;"
+          "$x.DisplayAlerts=$false; try { $wb=$x.Workbooks.Open($env:BOOK,0,$true) } catch { 'OPEN FAILED'; $x.Quit(); exit };"
+          "$ws=$wb.Worksheets.Item(1); foreach ($a in $env:CELLS.Split(',')) { $c=$ws.Range($a); \"$a $($c.Formula) = $($c.Value2)\" };"
+          "\"tables=$($ws.ListObjects.Count) header=$($ws.ListObjects.Item(1).HeaderRowRange.Cells.Item(1,3).Value2)\";"
+          "$wb.Close($false); $x.Quit()")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env={**os.environ, "BOOK": str(path), "CELLS": ",".join(cells)})
+    return (r.stdout or "") + (r.stderr or "")
+
+
+def xlsx_cells(d: Path) -> None:
+    """xlsx_set changes only the cells it is given: drawings, SmartArt and charts stay, a formula
+    filled down keeps working when its first cell changes, a table follows its header, and Excel
+    opens the result without repairing it."""
+    setter = EDIT / "xlsx_set.py"
+    for name in ("diagram.xlsx", "objects.xlsx"):
+        src, work = d / name, d / ("set_" + name)
+        o = run(setter, src, "--set", "Z99=1", "--out", work)
+        before, after = zipfile.ZipFile(src).namelist(), zipfile.ZipFile(work).namelist()
+        check(f"xlsx_set keeps every other part of {name} (shapes, SmartArt, charts)", before == after,
+              o + str(set(before) ^ set(after)))
+    book = d / "shared.xlsx"
+    o = run(setter, book, "--no-backup", "--set", "C2==B2*1.08", "--set", "C1=税込価格", "--set", "A5=追加",
+            "--set", "F1=x", "--set", "B3=250", expect_ok=False)
+    z = zipfile.ZipFile(book)
+    sheet = z.read("xl/worksheets/sheet1.xml").decode()
+    check("xlsx_set: the cells a filled-down formula reached get their own copy when its first cell changes",
+          "<f>B3*1.1</f>" in sheet and "<f>B4*1.1</f>" in sheet and "<f>B2*1.08</f>" in sheet and 'si="0"' not in sheet, o + sheet)
+    check("xlsx_set: a table header renames the column, a merged cell's hidden part is refused, the calc chain goes",
+          'name="税込価格"' in z.read("xl/tables/table1.xml").decode()
+          and "NOT WRITTEN: 明細!F1 is inside a merged range" in o and "just below table 明細表" in o
+          and "xl/calcChain.xml" not in z.namelist() and "calcChain" not in z.read("[Content_Types].xml").decode(), o)
+    if have_excel():
+        o = excel_reads(book, ["C2", "C3", "C6"])
+        check("xlsx_set: Excel opens the edited book without repair and recalculates it",
+              "OPEN FAILED" not in o and "C2 =B2*1.08 = 108" in o and "C3 =B3*1.1 = 275" in o
+              and "tables=1 header=税込価格" in o, o)
+
+
 def pptx_layout(d: Path) -> None:
     """pptx_check finds what does not fit, overlaps or leaves the slide (estimated everywhere,
     measured where PowerPoint is installed); pptx_edit's slide and shape edits keep a deck that
@@ -812,6 +860,7 @@ def main() -> int:
         o2 = run(READ, pptx)
         check("pptx replace notes", "スピーカーノート" in o2, o + o2)
         pptx_layout(d)
+        xlsx_cells(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")
@@ -822,11 +871,9 @@ def main() -> int:
         o = run(ROOT / "office-read" / "scripts" / "office_diff.py", docx, docx)
         check("office_diff identical docx", "No differences found." in o, o)
 
-        have_excel = os.name == "nt" and subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject Excel.Application).Quit();'y'}catch{'n'}"],
-            capture_output=True, text=True).stdout.strip() == "y"
+        excel = have_excel()
         have_soffice = shutil.which("soffice") is not None or Path(r"C:\Program Files\LibreOffice\program\soffice.exe").exists()
-        if have_excel or have_soffice:
+        if excel or have_soffice:
             run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!D7==1/0", "--no-backup")
             o = run(EDIT / "recalc.py", xlsx, expect_ok=False)
             check("recalc detects #DIV/0!", "#DIV/0!" in o, o)
