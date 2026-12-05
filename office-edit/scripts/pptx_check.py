@@ -5,8 +5,8 @@ Run it after every edit of a deck: python-pptx never re-lays out text, so a long
 spills out of its box and over the picture below without any error.
 
 With PowerPoint (Windows), PowerPoint lays the text out and reports where it really ends, so a
-"does not fit" is measured. Without it the text height is estimated from the font size and
-the characters, and the report says so.
+"does not fit" is measured. Without it the text height is estimated from per-font character
+widths and the template's spacing, and the report says so.
 
 Usage:
     pptx_check.py deck.pptx
@@ -14,6 +14,7 @@ Usage:
     pptx_check.py deck.pptx --render out/          # also slide-001.png ... to look at (PowerPoint)
     pptx_check.py deck.pptx --engine estimate      # no PowerPoint, even where it exists
     pptx_check.py deck.pptx --json
+    pptx_check.py deck.pptx --consistency          # also what differs between slides (advice)
 
 Exit code 0 when nothing is wrong, 1 when something does not fit, overlaps or leaves the slide.
 "Placed on top" items (a label on a photo, a picture inset in another) are listed to look at
@@ -758,8 +759,10 @@ def _run_fonts(sh, rpr, chain) -> tuple[str | None, str | None]:
 
 
 def estimate(it: Item) -> None:
-    """Height the text needs, from the font size (run, paragraph, inherited style, else 18 pt),
-    the characters (full width 1 em, others about 0.55 em) and the box's insets."""
+    """Height the text needs: each run's size and fonts (its own, else inherited, else 18 pt),
+    character widths from FONT_WIDTHS (or widths learned in PowerPoint), the template's line
+    and paragraph spacing and indents, whole English words and Japanese line-break rules, and
+    the box's insets."""
     sh = getattr(it, "_shape", None)
     if sh is None or it.kind != "text":
         return
