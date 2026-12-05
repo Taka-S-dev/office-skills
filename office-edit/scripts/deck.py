@@ -248,10 +248,12 @@ class Deck:
     def move(self, slide: int, to: int) -> None:
         pe.cmd_move(self.prs, SimpleNamespace(slide=slide, to=to))
 
-    def insert_from(self, path, slides=None, at=None, fit: bool = True) -> list[int]:
+    def insert_from(self, path, slides=None, at=None, fit: bool = True, keep_design: bool = False) -> list[int]:
         """Copy slides of another deck in (pictures, charts, SmartArt and media come along).
         Each lands on this deck's layout of the same name, else of the same kind, so it takes this
-        deck's theme. A deck of another size is scaled to fit and centred (fit=False: as is)."""
+        deck's theme. keep_design=True keeps the other deck's look instead: its slide master,
+        the layouts these slides use and its theme come along (PowerPoint's "keep source
+        formatting"). A deck of another size is scaled to fit and centred (fit=False: as is)."""
         from pptx import Presentation
         src = Presentation(path)
         nums = slide_numbers(str(slides), len(src.slides)) if slides else list(range(1, len(src.slides) + 1))
@@ -262,9 +264,18 @@ class Deck:
         dx, dy = (dw - sw * scale) / 2, (dh - sh_ * scale) / 2
         done: dict = {}
         added, msgs = [], []
+        cache = self.__dict__.setdefault("_designs", {})
+        used_layouts = set()
         for n in nums:
             s = src.slides[n - 1]
-            lay = self._match_layout(s.slide_layout)
+            if keep_design:
+                key = (str(Path(path).resolve()), str(s.slide_layout.part.partname))
+                if key not in cache:
+                    cache[key] = _copy_tree(s.slide_layout.part, pkg, done)
+                lay = cache[key].slide_layout
+                used_layouts.add(id(cache[key]))
+            else:
+                lay = self._match_layout(s.slide_layout)
             new = self.prs.slides.add_slide(lay)
             part = new.part
             part._element = copy.deepcopy(s.part._element)
@@ -287,8 +298,13 @@ class Deck:
             if scale != 1.0:
                 _scale_shapes(part._element, scale, dx, dy)
             added.append(len(self.prs.slides))
-            note = f"layout {lay.name!r}" + ("" if lay.name == s.slide_layout.name else f" for {s.slide_layout.name!r}")
+            note = (f"its own design, layout {lay.name!r}" if keep_design else
+                    f"layout {lay.name!r}" + ("" if lay.name == s.slide_layout.name else f" for {s.slide_layout.name!r}"))
             msgs.append((n, note + (f"; {dropped} link(s) to its other slides removed" if dropped else "")))
+        if keep_design:
+            for part in list(done.values()):
+                if getattr(part, "content_type", "").endswith("slideMaster+xml"):
+                    self._register_master(part, used_layouts, scale, dx, dy)
         if scale != 1.0:
             print(f"[deck] {Path(path).name} has another slide size: shapes scaled by {scale:.2f} and centred; "
                   "text sizes are unchanged, so check the result")
@@ -299,6 +315,40 @@ class Deck:
         for to, (n, note) in zip(added, msgs):
             print(f"[deck] slide {n} of {Path(path).name} is now slide {to} ({note})")
         return added
+
+    def _register_master(self, master, used_layouts: set, scale: float, dx: float, dy: float) -> None:
+        """Add a slide master copied from another deck: keep only the layouts the copied slides
+        use, give it and its layouts ids no other master or layout has, list it in the
+        presentation, and scale its and its layouts' shapes like the slides."""
+        from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+        P, R = _NS["p"], _NS["r"]
+        mel = master._element
+        lst = mel.find("p:sldLayoutIdLst", _NS)
+        kept = []
+        for lid in list(lst) if lst is not None else []:
+            rid = lid.get(f"{{{R}}}id")
+            target = master.rels[rid].target_part if rid in master.rels else None
+            if target is None or id(target) not in used_layouts:
+                lst.remove(lid)
+                master.rels.pop(rid)
+            else:
+                kept.append((lid, target))
+        pres = self.prs.part._element
+        ids = [int(e.get("id")) for e in pres.iter(f"{{{P}}}sldMasterId")]
+        for m in self.prs.slide_masters:
+            ids += [int(e.get("id")) for e in m._element.iter(f"{{{P}}}sldLayoutId")]
+        nxt = max(ids + [2147483647]) + 1
+        rid = self.prs.part.relate_to(master, RT.SLIDE_MASTER)
+        mlst = pres.find("p:sldMasterIdLst", _NS)
+        el = mlst.makeelement(f"{{{P}}}sldMasterId", {"id": str(nxt), f"{{{R}}}id": rid})
+        mlst.append(el)
+        for k, (lid, _) in enumerate(kept, start=1):
+            lid.set("id", str(nxt + k))
+        if scale != 1.0:
+            _scale_shapes(mel, scale, dx, dy)
+            for _, layout in kept:
+                _scale_shapes(layout._element, scale, dx, dy)
+        print(f"[deck] design copied in: slide master with {len(kept)} layout(s)")
 
     def _match_layout(self, src_layout):
         ls = list(self.prs.slide_layouts)
@@ -927,8 +977,7 @@ def _copy_tree(part, package, done: dict):
     """A part from another deck, with everything it points to, as new parts of this one."""
     if id(part) in done:
         return done[id(part)]
-    tmpl = re.sub(r"\d*(\.\w+)$", r"%d\1", str(part.partname))
-    new = type(part).load(package.next_partname(tmpl), part.content_type, package, part.blob)
+    new = type(part).load(pe.new_partname(package, part, done), part.content_type, package, part.blob)
     done[id(part)] = new
     for rId, rel in list(part.rels.items()):
         if rel.is_external:

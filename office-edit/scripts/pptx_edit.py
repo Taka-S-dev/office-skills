@@ -144,12 +144,27 @@ def _set_rel(part, rId: str, reltype: str, target, external: bool) -> None:
     rels.__dict__.pop("_rels_by_reltype", None)          # a cached index of the old set
 
 
+def new_partname(package, part, done: dict):
+    """A free part name like the part's own (/ppt/charts/chart7.xml). Names handed out during one
+    copy are remembered: a part not yet linked to anything is invisible to package.next_partname,
+    and two copies would get the same name in the zip."""
+    from pptx.opc.packuri import PackURI
+    tmpl = re.sub(r"\d*(\.\w+)$", r"%d\1", str(part.partname))
+    taken = done.setdefault("names", set())
+    if not taken:
+        taken.update(str(q.partname) for q in package.iter_parts())
+    i = 1
+    while tmpl % i in taken:
+        i += 1
+    taken.add(tmpl % i)
+    return PackURI(tmpl % i)
+
+
 def _copy_part(part, package, done: dict):
     """A new part with the same content and its own copies of the parts it owns."""
     if id(part) in done:
         return done[id(part)]
-    tmpl = re.sub(r"\d*(\.\w+)$", r"%d\1", str(part.partname))
-    new = type(part).load(package.next_partname(tmpl), part.content_type, package, part.blob)
+    new = type(part).load(new_partname(package, part, done), part.content_type, package, part.blob)
     done[id(part)] = new
     for rId, rel in list(part.rels.items()):
         if rel.is_external:

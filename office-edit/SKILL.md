@@ -183,7 +183,7 @@ Pick the way in that fits:
 | Method (slide numbers from 1, positions in cm) | Does |
 |---|---|
 | `add_slide(title, body, layout="auto", at, subtitle, picture, table, notes)` | a slide in the template's layout for the content (title slide, content, two content, section, title only, or a layout name), filled; unused placeholders removed |
-| `insert_from(path, slides="2-4", at)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; another slide size is scaled and centred |
+| `insert_from(path, slides="2-4", at, keep_design=False)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; `keep_design=True` keeps the other deck's look (its master, the layouts used and its theme come along); another slide size is scaled and centred |
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |

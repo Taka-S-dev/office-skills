@@ -497,6 +497,39 @@ def deck_charts(d: Path) -> None:
         check("PowerPoint opens a deck with charts made by deck", "OK" in o, o)
 
 
+def deck_keep_design(d: Path) -> None:
+    """insert_from(keep_design=True) brings the other deck's master, only the layouts used and
+    its theme, with ids no other master or layout has; copying from the same deck again reuses
+    them; no part name appears twice in the file."""
+    import collections
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import io, contextlib
+    out = d / "kept.pptx"
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(d / "layout.pptx")
+        dk.insert_from(d / "sample.pptx", slides="1-2", keep_design=True)
+        dk.insert_from(d / "sample.pptx", slides="1", keep_design=True)
+        dk.insert_from(d / "anim.pptx", slides="1")
+        dk.duplicate(4)
+        dk.save(out, backup=False)
+    names = zipfile.ZipFile(out).namelist()
+    prs = Presentation(out)
+    masters = list(prs.slide_masters)
+    ids = [e.get("id") for e in prs.part._element.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}sldMasterId")]
+    for m in masters:
+        ids += [e.get("id") for e in m._element.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}sldLayoutId")]
+    kept = [s for s in prs.slides if s.slide_layout.slide_master is masters[-1]]
+    check("deck insert_from keep_design: the other deck's master and the 2 layouts used come along once, ids unique",
+          len(masters) == 2 and len(list(masters[1].slide_layouts)) == 2 and len(kept) == 3
+          and len(ids) == len(set(ids)) and not [n for n, c in collections.Counter(names).items() if c > 1],
+          f"masters {len(masters)} layouts {[len(list(m.slide_layouts)) for m in masters]} kept {len(kept)} ids {ids}")
+    if have_powerpoint():
+        o = pptx_power_open([out])
+        check("PowerPoint opens a deck with a second design copied in", "OK" in o, o)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1365,6 +1398,7 @@ def main() -> int:
         deck_markup(d)
         deck_groups(d)
         deck_charts(d)
+        deck_keep_design(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")
