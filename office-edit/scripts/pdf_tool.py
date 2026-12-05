@@ -240,7 +240,8 @@ try { $app.Visible = $false; $app.DisplayAlerts = 0; $app.AutomationSecurity = 3
         ".pptx": """$app = New-Object -ComObject PowerPoint.Application
 try { $app.AutomationSecurity = 3
   $doc = $app.Presentations.Open($env:OFFICE_SRC, $true, $false, $false)
-  $doc.SaveAs($env:OFFICE_OUT, 32); $doc.Close() } finally { $app.Quit()""" + _RELEASE + """}""",
+  $doc.SaveAs($env:OFFICE_OUT, 32); $doc.Close() } finally {
+  if ($env:OFFICE_USER_HAS_IT -ne '1') { $app.Quit() }""" + _RELEASE + """}""",
         ".xlsx": """$app = New-Object -ComObject Excel.Application
 try { $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurity = 3
   $doc = $app.Workbooks.Open($env:OFFICE_SRC, 0, $true)
@@ -266,10 +267,17 @@ try { $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurit
         # UTF-8 output: Office reports errors in the user's language, which Python cannot decode
         # in the console's code page and then hands back no stderr at all
         ps = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n$ErrorActionPreference = 'Stop'\n" + scripts[ext]
+        import time
+        sys.path.insert(0, str(Path(__file__).parent))
+        import _office
+        image = {".do": "WINWORD", ".pp": "POWERPNT", ".xl": "EXCEL"}[ext[:3]]
+        started = time.time()
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env={**os.environ, "OFFICE_SRC": str(src), "OFFICE_OUT": str(out),
-                                "OFFICE_FIT": a.fit})
+                                "OFFICE_FIT": a.fit,
+                                "OFFICE_USER_HAS_IT": "1" if image == "POWERPNT" and _office.user_has(image) else "0"})
+        _office.end_left_hidden(image, started)   # an Office this export started and left hidden
         if r.returncode == 0 and out.exists():
             print(f"[pdf_tool] wrote {out} (via Office)")
             return

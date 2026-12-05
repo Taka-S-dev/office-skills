@@ -161,6 +161,9 @@ the request needs instead of what one command allows.
    not shift the pairs; a deleted slide shows where it was, with an empty right side): read it
    to confirm you changed what you meant and nothing else.
    Rendering needs PowerPoint; without it, rely on `inspect` and say the deck was not seen.
+   The scripts end the hidden PowerPoint they start (one left behind would take the next file
+   the user opens and show nothing), and when the user has PowerPoint open they use it without
+   closing it or their presentations.
 
 Pick the way in that fits:
 

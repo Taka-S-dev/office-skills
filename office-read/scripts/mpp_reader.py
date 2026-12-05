@@ -99,7 +99,8 @@ try {
   [void]$app.GetType().InvokeMember('FileCloseEx', $bf, $null, $app, @(0), $null, $null, @('Save'))
   Write-Output 'OK'
 } finally {
-  try { $app.Quit(0) } catch { }
+  # Project runs one copy at a time: the user's open copy is never quit
+  if ($env:OFFICE_USER_HAS_IT -ne '1') { try { $app.Quit(0) } catch { } }
   [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app)
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 }
@@ -108,8 +109,11 @@ try {
 _GUARD_PS = """
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $t0 = Get-Date
+$env:OFFICE_USER_HAS_IT = if (Get-Process WINPROJ -ErrorAction SilentlyContinue |
+  Where-Object { $_.MainWindowHandle -ne 0 }) { '1' } else { '0' }
 $job = Start-Job -ScriptBlock ([scriptblock]::Create($env:OFFICE_SCRIPT))
-if (Wait-Job $job -Timeout LIMIT) { Receive-Job $job 2>&1 }
+$done = Wait-Job $job -Timeout LIMIT
+if ($done) { Receive-Job $job 2>&1 }
 else {
   # only hidden instances started by this call: a Project window the user opened is left alone
   Get-Process WINPROJ -ErrorAction SilentlyContinue |
@@ -119,6 +123,18 @@ else {
   Write-Output 'TIMEOUT'
 }
 Remove-Job $job -Force
+if ($done) {
+  # told to quit, Office goes within seconds; one this call started that is still there, hidden,
+  # would take the next file the user double-clicks and show nothing: it is ended
+  $until = (Get-Date).AddSeconds(3)
+  do {
+    $left = @(Get-Process WINPROJ -ErrorAction SilentlyContinue |
+      Where-Object { $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 })
+    if (-not $left.Count) { break }
+    Start-Sleep -Milliseconds 300
+  } while ((Get-Date) -lt $until)
+  $left | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 """
 
 

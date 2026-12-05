@@ -68,8 +68,23 @@ def skill_frontmatter() -> None:
               err if meta is None else str(meta)[:300])
 
 
+_POWERPOINT_NOTE = []
+
+
 def have_powerpoint() -> bool:
-    return os.name == "nt" and subprocess.run(
+    """PowerPoint is installed and free to use. When the user has it open, the PowerPoint
+    checks are skipped: PowerPoint runs one copy at a time, so a test would be handed the user's
+    copy and could close it with the presentations open in it."""
+    if os.name != "nt":
+        return False
+    sys.path.insert(0, str(EDIT))
+    import _office
+    if _office.user_has("POWERPNT"):
+        if not _POWERPOINT_NOTE:
+            _POWERPOINT_NOTE.append(1)
+            print("  [note] PowerPoint is open on this PC: the checks that run PowerPoint are skipped")
+        return False
+    return subprocess.run(
         ["powershell", "-NoProfile", "-Command", "try{$a=New-Object -ComObject PowerPoint.Application; $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers(); 'y'}catch{'n'}"],
         capture_output=True, text=True).stdout.strip() == "y"
 
@@ -248,6 +263,40 @@ def office_guard() -> None:
                            f"(Get-Date).AddSeconds(-{int(took) + 10}) }}).Count"], capture_output=True, text=True).stdout.strip()
     check("Office time limit: a hidden dialog ends the call at the limit, shows how far it got, leaves nothing running",
           timed_out and took < 60 and "started" in out and "never" not in out and left == "0", f"{took:.0f}s {out!r} left={left}")
+
+
+def office_left_hidden(d: Path) -> None:
+    """An Office a call started and left running hidden is ended when the call ends; before,
+    only a call that ran out of time cleaned up, and a hidden PowerPoint left after a render
+    took the next file the user double-clicked, which seemed to close at once. A hidden ping
+    stands in for Office here. The scripts are told whether the user has the program open
+    (PowerPoint runs one copy, and the user's must not be quit)."""
+    import time
+    sys.path.insert(0, str(EDIT))
+    sys.path.insert(0, str(ROOT / "office-read" / "scripts"))
+    import _office
+    import office_com
+    left = lambda: subprocess.run(["powershell", "-NoProfile", "-Command", "@(Get-Process PING -ErrorAction "
+                                   "SilentlyContinue | Where-Object { $_.MainWindowHandle -eq 0 }).Count"],
+                                  capture_output=True, text=True).stdout.strip()
+    script = "Start-Process ping -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden; \"has=$env:OFFICE_USER_HAS_IT\""
+    out, timed_out = _office.run(script, "PING", {}, limit=60, grace=1)
+    after_edit = left()
+    out2 = office_com.run_script(script, "PING", {}, limit=60, grace=1)
+    after_read = left()
+    shown, _ = _office.run("\"has=$env:OFFICE_USER_HAS_IT\"", "explorer", {}, limit=60, grace=0)
+    check("office-edit and office-read end a hidden program their call started and left running",
+          "has=0" in out and not timed_out and after_edit == "0" and "has=0" in out2 and after_read == "0",
+          f"{out!r} {after_edit} {out2!r} {after_read}")
+    check("the scripts are told when the user has the program open with a window", "has=1" in shown, shown)
+    if have_powerpoint():
+        t0 = time.time()
+        run(EDIT / "pptx_check.py", d / "sample.pptx", "--render", d / "hidden_render")
+        hidden = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                 f"@(Get-Process POWERPNT -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle "
+                                 f"-eq 0 -and $_.StartTime -ge (Get-Date).AddSeconds(-{int(time.time() - t0) + 5}) }}).Count"],
+                                capture_output=True, text=True).stdout.strip()
+        check("pptx_check --render leaves no hidden PowerPoint running", hidden == "0", hidden)
 
 
 def xlsx_rows(d: Path) -> None:
@@ -2723,6 +2772,8 @@ def main() -> int:
         groups_turned(d)
         deck_saved_twice(d)
         diff_formats(d)
+        if os.name == "nt":
+            office_left_hidden(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

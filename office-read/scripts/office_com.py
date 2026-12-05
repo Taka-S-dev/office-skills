@@ -2,8 +2,12 @@
 
 run_script() runs a PowerShell script in a job with a time limit: a hidden dialog (repair,
 password, conversion) makes an Office process wait forever, so on the limit the hidden
-instances it started are ended (which frees the job) and the job is stopped. The script and
-every path travel in environment variables, never in the command line.
+instances it started are ended (which frees the job) and the job is stopped. When the script
+ends, an instance it started that is still running hidden after a short wait is ended too: the
+next file the user double-clicks would open in it and seem to close at once. PowerPoint runs
+one copy at a time, so a script given the user's open copy does not quit it
+($env:OFFICE_USER_HAS_IT). The script and every path travel in environment variables, never
+in the command line.
 
 convert_legacy() turns a .doc / .xls / .ppt into its x-format in a temporary folder, with
 Office when it is installed (macros disabled, read-only) and LibreOffice otherwise.
@@ -24,8 +28,11 @@ LIMIT_S = 240
 _GUARD = """
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $t0 = Get-Date
+$env:OFFICE_USER_HAS_IT = if (Get-Process IMAGE -ErrorAction SilentlyContinue |
+  Where-Object { $_.MainWindowHandle -ne 0 }) { '1' } else { '0' }
 $job = Start-Job -ScriptBlock ([scriptblock]::Create($env:OFFICE_SCRIPT))
-if (Wait-Job $job -Timeout LIMIT) { Receive-Job $job 2>$null }
+$done = Wait-Job $job -Timeout LIMIT
+if ($done) { Receive-Job $job 2>$null }
 else {
   # only hidden instances started by this call: a window the user opened meanwhile is left alone
   Get-Process IMAGE -ErrorAction SilentlyContinue |
@@ -35,6 +42,18 @@ else {
   Write-Output 'TIMEOUT'
 }
 Remove-Job $job -Force
+if ($done) {
+  # told to quit, Office goes within seconds; one this call started that is still there, hidden,
+  # would take the next file the user double-clicks and show nothing: it is ended
+  $until = (Get-Date).AddSeconds(GRACE)
+  do {
+    $left = @(Get-Process IMAGE -ErrorAction SilentlyContinue |
+      Where-Object { $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 })
+    if (-not $left.Count) { break }
+    Start-Sleep -Milliseconds 300
+  } while ((Get-Date) -lt $until)
+  $left | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 """
 
 
@@ -64,9 +83,10 @@ def _guarded(wrapper: str, image: str, env: dict[str, str], limit: int) -> tuple
         return (out or "") + "\nTIMEOUT", err or ""
 
 
-def run_script(script: str, image: str, env: dict[str, str], limit: int = LIMIT_S) -> str:
-    """stdout of the script; 'TIMEOUT' in it when Office had to be stopped."""
-    wrapper = _GUARD.replace("LIMIT", str(int(limit))).replace("IMAGE", image)
+def run_script(script: str, image: str, env: dict[str, str], limit: int = LIMIT_S, grace: float = 3) -> str:
+    """stdout of the script; 'TIMEOUT' in it when Office had to be stopped. An Office it started
+    and left running hidden is ended after `grace` seconds."""
+    wrapper = _GUARD.replace("LIMIT", str(int(limit))).replace("IMAGE", image).replace("GRACE", str(float(grace)))
     stdout, _ = _guarded(wrapper, image, {**env, "OFFICE_SCRIPT": script}, limit)
     # UTF-8 output (set above): in the console's code page a Japanese message fails to decode
     # and Python hands back no stdout at all
@@ -115,7 +135,7 @@ try {
   $doc.SaveAs($env:OFFICE_OUT, 24)
   $doc.Close()
   Write-Output 'OK'
-} finally { $app.Quit()
+} finally { if ($env:OFFICE_USER_HAS_IT -ne '1') { $app.Quit() }   # never the user's own PowerPoint
 """ + _RELEASE + "}", ".pptx", "pptx"),
 }
 

@@ -1157,7 +1157,7 @@ try {
   $p.SaveAs($env:OFFICE_OUT)
 } finally {
   if ($p) { $p.Close() }
-  $app.Quit()
+  if ($env:OFFICE_USER_HAS_IT -ne '1') { $app.Quit() }   # never the user's own PowerPoint
   [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app)
   # every slide and shape handed out holds PowerPoint open until collected
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
