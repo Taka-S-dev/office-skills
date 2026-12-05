@@ -68,7 +68,7 @@ except AttributeError:
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pptx_edit as pe  # noqa: E402
-from pptx_edit import EMU_CM, EditError, _NS, find_shape, slide_numbers  # noqa: E402
+from pptx_edit import EMU_CM, EditError, _NS, find_shape, section_list, slide_numbers, sync_sections  # noqa: E402
 
 _SKIP_REL = ("/slideLayout", "/notesSlide", "/comments", "/slide")   # handled separately or dropped
 
@@ -118,6 +118,10 @@ class Deck:
                 self.prs.part.drop_rel(el.get("{%s}id" % _NS["r"]))
             names = ", ".join(l.name.replace(chr(10), " ") for l in self.prs.slide_layouts)
             print(f"[deck] template slides removed; layouts kept: {names}")
+            lst = section_list(self.prs)
+            if lst is not None:                 # the template's sections were for its own slides
+                ext = lst.getparent()
+                ext.getparent().remove(ext)
 
     # -- looking -----------------------------------------------------------------------------
 
@@ -236,6 +240,7 @@ class Deck:
         if at is not None:
             pe._move(self.prs, n, int(at))
             n = int(at)
+        sync_sections(self.prs)                  # a new slide joins the section it sits in
         print(f"[deck] slide {n} added (layout {lay.name!r})" + (f"; {', '.join(added)} as on the other slides" if added else ""))
         if title:
             self._same_title(n, str(title))
@@ -258,12 +263,15 @@ class Deck:
 
     def duplicate(self, slide: int, to=None) -> None:
         pe.cmd_duplicate(self.prs, SimpleNamespace(slide=slide, to=to))
+        sync_sections(self.prs)
 
     def delete(self, slides) -> None:
         pe.cmd_delete(self.prs, SimpleNamespace(slides=str(slides)))
+        sync_sections(self.prs)
 
     def move(self, slide: int, to: int) -> None:
         pe.cmd_move(self.prs, SimpleNamespace(slide=slide, to=to))
+        sync_sections(self.prs)
 
     def insert_from(self, path, slides=None, at=None, fit: bool = True, keep_design: bool = False) -> list[int]:
         """Copy slides of another deck in (pictures, charts, SmartArt and media come along).
@@ -332,6 +340,7 @@ class Deck:
             added = [int(at) + k for k in range(len(added))]
         for to, (n, note) in zip(added, msgs):
             print(f"[deck] slide {n} of {Path(path).name} is now slide {to} ({note})")
+        sync_sections(self.prs)
         return added
 
     def paste_shapes(self, slide: int, path, from_slide: int = 1, shapes=None, box=None, into=None,
@@ -875,6 +884,8 @@ class Deck:
             if not bak.exists():
                 shutil.copyfile(self.path, bak)
                 print(f"[deck] backup: {bak}")
+        if sync_sections(self.prs):
+            print("[deck] sections updated to follow the slides")
         try:
             self.prs.save(target)
         except PermissionError:

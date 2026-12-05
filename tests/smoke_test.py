@@ -916,6 +916,72 @@ def deck_relink(d: Path) -> None:
           links(dk) == [] and not hyper, f"{links(dk)} {[r.target_ref for r in hyper]}")
 
 
+def deck_sections_follow(d: Path) -> None:
+    """Sections follow the slides: a deleted slide leaves its section, a duplicate or a new slide
+    joins the section it sits in, a moved slide the one it lands in, a fresh start from a template
+    drops the template's sections, and pptx_check reports sections naming slides that are gone."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    p = Presentation()
+    for t in ("Alpha", "Beta", "Gamma"):
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = t
+    src = d / "secfollow.pptx"
+    p.save(src)
+    quiet = contextlib.redirect_stdout(io.StringIO())
+
+    def in_line(prs):
+        """Read from the XML itself: every slide in exactly one section, no section naming a slide
+        that is gone (not through pptx_check, which this test also covers)."""
+        p14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+        listed = [x.get("id") for x in prs.part._element.iter(p14 + "sldId")]
+        return sorted(listed) == sorted(el.get("id") for el in prs.slides._sldIdLst)
+
+    def fresh():
+        dk = deck_mod.Deck(src)
+        dk.sections([("First", 1), ("Second", 3)])
+        return dk
+
+    with quiet:
+        dk = fresh(); dk.delete("3")
+    check("deck delete: the deleted slide leaves its section, the emptied section stays",
+          dk.sections() == [("First", 1), ("Second", None)] and in_line(dk.prs), str(dk.sections()))
+    with quiet:
+        dk = fresh(); dk.duplicate(1)
+    check("deck duplicate: the copy joins its original's section",
+          dk.sections() == [("First", 1), ("Second", 4)] and in_line(dk.prs), str(dk.sections()))
+    with quiet:
+        dk = fresh(); dk.move(1, 3)
+    check("deck move: a moved slide joins the section it lands in",
+          dk.sections() == [("First", 1), ("Second", 2)] and in_line(dk.prs), str(dk.sections()))
+    with quiet:
+        dk = fresh(); dk.add_slide(title="Delta")
+    check("deck add_slide: a new slide at the end joins the last section",
+          dk.sections() == [("First", 1), ("Second", 3)] and in_line(dk.prs), str(dk.sections()))
+    with quiet:
+        dk = fresh(); dk.save(d / "secfollow_s.pptx", backup=False)
+        dk = deck_mod.Deck(d / "secfollow_s.pptx", clear=True); dk.add_slide(title="New")
+    no_list = not list(dk.prs.part._element.iter("{http://schemas.microsoft.com/office/powerpoint/2010/main}sectionLst"))
+    check("deck clear=True drops the template's sections", dk.sections() == [] and no_list, str(dk.sections()))
+    with quiet:
+        fresh().save(d / "secfollow_cli.pptx", backup=False)
+    run(EDIT / "pptx_edit.py", d / "secfollow_cli.pptx", "--no-backup", "delete", "3")
+    check("pptx_edit delete brings the sections in line too", in_line(Presentation(d / "secfollow_cli.pptx")), "")
+    raw = Presentation(d / "secfollow_s.pptx")          # sections, then a slide removed without them
+    lst = raw.slides._sldIdLst
+    el = list(lst)[2]
+    lst.remove(el)
+    raw.part.drop_rel(el.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"))
+    raw.save(d / "secfollow_bad.pptx")
+    o = run(EDIT / "pptx_check.py", d / "secfollow_bad.pptx", "--engine", "estimate", expect_ok=False)
+    check("pptx_check reports sections that name slides the deck no longer has",
+          "## The deck" in o and "no longer has" in o, o[-400:])
+    if have_powerpoint():
+        o = pptx_power_open([d / "secfollow_cli.pptx"])
+        check("PowerPoint opens a deck whose sections followed a delete", "OK" in o, o)
+
+
 def deck_sections_alt(d: Path) -> None:
     """build makes a PowerPoint section at each "#" heading and takes a picture's alt text from
     ![...]; --consistency lists pictures whose alt text is missing or only a file name."""
@@ -1829,6 +1895,7 @@ def main() -> int:
         deck_sections_alt(d)
         slide_ranges(d)
         deck_relink(d)
+        deck_sections_follow(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

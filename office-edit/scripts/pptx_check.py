@@ -134,6 +134,25 @@ class Report:
     advice: list[str] = field(default_factory=list)     # --consistency: what differs between slides
 
 
+def section_problems(prs) -> list[str]:
+    """Sections that name slides the deck does not have, or slides in no section."""
+    p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    secs = list(prs.part._element.iter(f"{{{p14}}}section"))
+    if not secs:
+        return []
+    ids = [el.get("id") for el in prs.slides._sldIdLst]
+    listed = [x.get("id") for s in secs for x in s.iter(f"{{{p14}}}sldId")]
+    out = []
+    gone = [i for i in listed if i not in ids]
+    if gone:
+        out.append(f"sections name {len(gone)} slide(s) the deck no longer has (ids {', '.join(gone)}); "
+                   "open and save the deck with deck.py to bring the sections in line")
+    loose = [n for n, i in enumerate(ids, start=1) if i not in listed]
+    if loose:
+        out.append(f"slide(s) {loose} are in no section")
+    return out
+
+
 def parse_slides(spec: str | None, count: int | None = None) -> set[int] | None:
     """'2,4-6' -> {2, 4, 5, 6}; None when no slides were named (meaning all). A range that runs
     backwards (3-1), a slide the deck does not have, or a list that names none is an error:
@@ -941,6 +960,9 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
             continue
         items += collect(slide, n)
     rep = Report(engine="estimate", slides=len(prs.slides), width=width, height=height)
+    deck_level = section_problems(prs)
+    if deck_level:
+        rep.problems[0] = deck_level             # 0: the deck as a whole, not one slide
     measured = None
     if engine == "estimate" and _office.available():
         learned = learn_fonts(prs)     # PowerPoint is here: measure the fonts the table lacks once
@@ -1093,7 +1115,7 @@ def to_markdown(src: Path, rep: Report) -> str:
            f"**Status: {'OK' if not n_prob else f'{n_prob} problem(s) on {len(rep.problems)} slide(s)'}**", ""]
     out += [f"- note: {x}" for x in rep.notes] + ([""] if rep.notes else [])
     for n in sorted(set(rep.problems) | set(rep.on_top)):
-        out.append(f"## Slide {n}")
+        out.append("## The deck" if n == 0 else f"## Slide {n}")
         out += [f"- {x}" for x in rep.problems.get(n, [])]
         out += [f"- Placed on top (check it is meant): {x}" for x in rep.on_top.get(n, [])]
         out.append("")

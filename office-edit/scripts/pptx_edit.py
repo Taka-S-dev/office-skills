@@ -115,6 +115,59 @@ def drop_unused_links(part) -> int:
     return dropped
 
 
+_P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+
+
+def section_list(prs):
+    """PowerPoint's list of sections (p14:sectionLst), or None when the deck has none."""
+    return next(iter(prs.part._element.iter(f"{{{_P14}}}sectionLst")), None)
+
+
+def sync_sections(prs) -> bool:
+    """Bring PowerPoint's sections in line with the slides after slides were deleted, added,
+    duplicated or moved. Each section starts at the first of its slides that still exists and
+    runs up to the next section's start, so a deleted slide leaves its section, and a new or
+    moved slide joins the section it now sits in; slides before the first section join that
+    one, since PowerPoint wants every slide in a section. A section left with no slide stays,
+    empty, where it was. Returns whether anything changed."""
+    lst = section_list(prs)
+    if lst is None:
+        return False
+    order = [el.get("id") for el in prs.slides._sldIdLst]
+    pos = {sid: i for i, sid in enumerate(order)}
+    secs = lst.findall(f"{{{_P14}}}section")
+    if not secs:
+        return False
+    before = [[x.get("id") for x in s.iter(f"{{{_P14}}}sldId")] for s in secs]
+    starts = [min((pos[i] for i in ids if i in pos), default=None) for ids in before]
+    anchored = sorted((s, k) for k, s in enumerate(starts) if s is not None)
+    members: dict[int, list[str]] = {k: [] for k in range(len(secs))}
+    for i, sid in enumerate(order):
+        owner = next((k for s, k in reversed(anchored) if s <= i), anchored[0][1] if anchored else 0)
+        members[owner].append(sid)
+    # sections in slide order; an empty one stays after the section it followed before
+    placed = [k for _, k in anchored] or [0]
+    for k in range(len(secs)):
+        if k not in placed:
+            prev = next((j for j in range(k - 1, -1, -1) if j in placed), None)
+            placed.insert(placed.index(prev) + 1 if prev is not None else 0, k)
+    after = [members[k] for k in range(len(secs))]
+    if after == before and placed == list(range(len(secs))):
+        return False
+    for k, sec in enumerate(secs):
+        ids_el = sec.find(f"{{{_P14}}}sldIdLst")
+        if ids_el is None:
+            ids_el = sec.makeelement(f"{{{_P14}}}sldIdLst", {})
+            sec.append(ids_el)
+        for x in list(ids_el):
+            ids_el.remove(x)
+        for sid in members[k]:
+            ids_el.append(ids_el.makeelement(f"{{{_P14}}}sldId", {"id": sid}))
+    for k in placed:
+        lst.append(secs[k])                 # appending an existing child moves it: the new order
+    return True
+
+
 def find_shape(slide, sel: str):
     """A shape by id, exact name, "title" or "ph:N"; groups are searched too."""
     from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -913,6 +966,8 @@ def main(argv=None) -> int:
     if not changed:
         return 0
     _backup(a, target)
+    if sync_sections(prs):
+        print("[pptx_edit] sections updated to follow the slides")
     prs.save(target)
     print(f"[pptx_edit] wrote {target}; check it with pptx_check.py")
     return 0
