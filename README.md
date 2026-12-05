@@ -19,6 +19,7 @@ officeskill/
 ├── office-edit/        書く。置換、セル更新、再計算、PDF の結合・分割・しおり
 │   ├── SKILL.md
 │   ├── scripts/        docx_replace（変更履歴付きも）/ pptx_replace / pptx_edit（スライドの複製・削除・移動、文字、画像、グラフ、表）/ pptx_check（はみ出し・重なり）
+│   │                   / deck（パワポを部品として自由に組み立てる。Python・JSON・Markdown から）
 │   │                   / xlsx_set / xlsx_rows（行・列の挿入と削除）/ recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
 │   └── references/pitfalls.md   ライブラリで壊れやすい点の一覧
 ├── tests/              smoke_test.py（全スクリプトの通し確認）
@@ -92,6 +93,8 @@ python office-edit/scripts/pptx_edit.py 提案.pptx duplicate 3          # 3 枚
 python office-edit/scripts/pptx_edit.py 提案.pptx chart 4 --shape 4 --data 売上.csv   # グラフの数値を差し替え
 python office-edit/scripts/pptx_edit.py 提案.pptx table 2 --shape 3 --data 行.csv --keep-header   # 表の行を増減して埋める
 python office-edit/scripts/pptx_check.py 提案.pptx --render png/       # 枠からはみ出した文字、図との重なり、スライド外
+python office-edit/scripts/deck.py build 社内テンプレート.pptx 骨子.md --out 提案.pptx --render png/   # Markdown の骨子からテンプレートのレイアウトで作る
+python office-edit/scripts/deck.py apply 提案.pptx 手順.json --out 提案_v2.pptx   # 他資料からの取り込み・移動・書式などを一括で
 python office-edit/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf
 python office-edit/scripts/pdf_headings.py 仕様書.pdf --out toc.txt   # 全ページから章・節を拾ってしおり用リストに
 python office-edit/scripts/pdf_tool.py bookmarks 仕様書.pdf --set toc.txt --out 仕様書_bm.pdf

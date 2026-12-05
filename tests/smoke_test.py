@@ -265,6 +265,67 @@ def xlsx_rows(d: Path) -> None:
           and "tables=1" in o2, o + o2)
 
 
+def deck_api(d: Path) -> None:
+    """deck.py: an outline becomes slides in the template's layouts (picture beside the text, a
+    table, notes, a section), JSON steps edit freely (slides copied in from another deck with
+    their chart, a shape moved without losing its inherited position, text on a slide just
+    copied), and PowerPoint opens the result."""
+    from pptx import Presentation
+    deck = EDIT / "deck.py"
+    tmpl = d / "template.pptx"
+    Presentation().save(tmpl)
+    (d / "outline.md").write_text(
+        "# 事業計画\n営業企画部\n\n## 背景\n- 市場は成長\n  - 中小企業向け\n> 一分で話す\n\n"
+        "## 推移\n- 前年比 12% 増\n![](red.png)\n\n## 実績\n| 地域 | 売上 |\n|---|---|\n| 東 | 1,200 |\n| 西 | 980 |\n\n# 第2部\n",
+        encoding="utf-8")
+    built = d / "built.pptx"
+    o = run(deck, "build", tmpl, d / "outline.md", "--out", built, "--no-check")
+    prs = Presentation(built)
+    kinds = [s.slide_layout.name for s in prs.slides]
+    s3 = prs.slides[2]
+    check("deck build: title, content, two-content, table and section slides from the outline, notes kept",
+          kinds == ["Title Slide", "Title and Content", "Two Content", "Title and Content", "Section Header"]
+          and any(sh.shape_type == 13 for sh in s3.shapes) and "前年比 12% 増" in s3.shapes[1].text_frame.text
+          and any(sh.has_table for sh in prs.slides[3].shapes)
+          and prs.slides[1].notes_slide.notes_text_frame.text == "一分で話す"
+          and "中小企業向け" in prs.slides[1].shapes[1].text_frame.text, o + str(kinds))
+
+    steps = d / "steps.json"
+    steps.write_text(json.dumps([
+        {"op": "insert_from", "path": str(d / "layout.pptx"), "slides": "4", "at": 2},
+        {"op": "text", "slide": 2, "shape": "ph:1", "text": "差し替えた本文"},
+        {"op": "duplicate", "slide": 2},
+        {"op": "text", "slide": 3, "shape": "title", "text": "複製の題"},
+        {"op": "place", "slide": 1, "shape": "title", "top": 1.0},
+        {"op": "style", "slide": 4, "shape": "ph:1", "size": 20, "color": "C00000"},
+        {"op": "add_text", "slide": 1, "text": "要確認", "box": [20, 0.5, 4, 1.2], "bold": True},
+    ], ensure_ascii=False), encoding="utf-8")
+    out = d / "applied.pptx"
+    o = run(deck, "apply", built, steps, "--out", out, "--no-check")
+    prs = Presentation(out)
+    names = zipfile.ZipFile(out).namelist()
+    t1 = prs.slides[0].shapes.title
+    check("deck apply: a slide copied in from another deck brings its chart, and the copy and its duplicate can be edited at once",
+          len([n for n in names if re.fullmatch(r"ppt/charts/chart\d+\.xml", n)]) == 2
+          and "差し替えた本文" in prs.slides[1].shapes[1].text_frame.text and prs.slides[2].shapes.title.text == "複製の題"
+          and prs.slides[1].shapes.title.text == "グラフ", o)
+    check("deck apply: moving a placeholder keeps the position it inherited; style and a new text box apply",
+          abs(t1.top / 360000 - 1.0) < 0.01 and t1.left > 0 and t1.width > 0
+          and all(r.font.size and r.font.size.pt == 20 for p in prs.slides[3].shapes[1].text_frame.paragraphs for r in p.runs)
+          and any(sh.has_text_frame and sh.text_frame.text == "要確認" for sh in prs.slides[0].shapes), o)
+    bad = d / "bad.json"
+    bad.write_text('[{"op": "explode"}]', encoding="utf-8")
+    o = run(deck, "apply", built, bad, "--out", d / "x.pptx", expect_ok=False)
+    check("deck apply names the step and the allowed ops when a step is wrong", "step 1: unknown op 'explode'" in o, o)
+    if have_powerpoint():
+        ps = ("$pp=New-Object -ComObject PowerPoint.Application; foreach ($f in $env:DECKS.Split('|')) {"
+              "try { $p=$pp.Presentations.Open($f,-1,0,0); \"slides=$($p.Slides.Count)\"; $p.Close() } catch { 'OPEN FAILED' } }; $pp.Quit()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "DECKS": f"{built}|{out}"})
+        check("deck: PowerPoint opens the built and the edited deck", "slides=5" in r.stdout and "slides=7" in r.stdout
+              and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
+
+
 def pptx_layout(d: Path) -> None:
     """pptx_check finds what does not fit, overlaps or leaves the slide (estimated everywhere,
     measured where PowerPoint is installed); pptx_edit's slide and shape edits keep a deck that
@@ -1006,6 +1067,7 @@ def main() -> int:
         xlsx_cells(d)
         docx_edits(d)
         pptx_data(d)
+        deck_api(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

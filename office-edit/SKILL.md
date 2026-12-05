@@ -4,10 +4,11 @@ description: >-
   Edit, update, fill in, or create Excel, Word and PowerPoint files (.xlsx .xlsm .docx
   .pptx) safely with openpyxl / python-docx / python-pptx, and do PDF page operations
   (merge, split, extract, rotate, bookmarks/しおり, convert Office files to PDF) with pypdf,
-  without any proprietary or licensed skill. Use this whenever the user wants an office file
+  without any licensed skill. Use this whenever the user wants an office file
   changed in any way: replace text or names across a document or deck, update cells or
-  formulas, add rows or a sheet, fill a template, fix a report, bump a fiscal year, rename a
-  company, insert a table or picture, append, duplicate or delete slides, or produce a new
+  formulas, add rows or a sheet, fill a template, bump a fiscal year, rename a
+  company, insert a table or picture, add, duplicate, delete or copy in slides from another
+  deck, build slides from an outline in the user's template, or produce a new
   .xlsx/.docx/.pptx deliverable. Also use for Japanese phrasing like "書き換えて", "更新して",
   "修正して", "差し替えて", "追記して", "作って" when an office file is the target. Covers recalculating
   formulas and checking for #REF! errors after an edit, and checking a deck for text that
@@ -128,12 +129,54 @@ rather than guessing.
 - **Word:** start from the user's template (`Document("template.docx")`) whenever one exists,
   so styles, fonts and headers match the company look. From a blank `Document()` the fonts are
   Calibri and Japanese text looks wrong; set East Asian fonts explicitly (pitfalls.md).
-- **PowerPoint:** start from the user's template or an existing deck and use its layouts via
-  `prs.slide_layouts`. Fill placeholders rather than drawing text boxes at coordinates.
-  Building a polished deck from zero in python-pptx is slow; say so and keep the scope to
-  "slides with title + bullets + one table/picture each" unless the user asks for more.
-  Place pictures with `pptx_edit.py picture --into` (proportions kept) rather than guessing
-  coordinates, and run `pptx_check.py` before handing the deck over.
+- **PowerPoint:** see the next section. Start from the user's template or an existing deck so
+  the slides carry its fonts, colours and logo; never from a blank `Presentation()` when a
+  template exists.
+
+## PowerPoint: build and edit freely with deck.py
+
+`scripts/deck.py` holds every PowerPoint operation as a safe building block, so you can do what
+the request needs instead of what one command allows. Pick the way in that fits:
+
+- **An outline of new slides** (「この内容でスライドを作って」): write Markdown and build it in
+  the user's template. `# 題` is the title slide (later `#` are section slides), `## 題` a slide,
+  `- ` bullets (two spaces per level), `![](fig.png)` a picture beside the text, `| a | b |` a
+  table, `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout.
+  `python <skill>/scripts/deck.py layouts template.pptx` shows the layouts first;
+  `deck.py build template.pptx outline.md --out new.pptx --render png/`.
+- **A list of edits to an existing deck**: a JSON list of steps, each `{"op": <method>, ...}`;
+  `deck.py apply deck.pptx steps.json --out new.pptx --render png/`.
+- **Anything else**: your own Python script in the scratchpad that imports the class. `d.prs`
+  is the python-pptx Presentation for whatever the methods do not cover.
+
+  ```python
+  import sys; sys.path.insert(0, r"<skill>/scripts")
+  from deck import Deck
+  d = Deck("template.pptx", clear=True)   # clear: start without the template's sample slides
+  n = d.add_slide(title="売上の推移", body="前年比 12% 増
+  新規顧客が牽引", picture="chart.png", notes="...")
+  d.save("out.pptx"); d.check(render="png/")
+  ```
+
+| Method (slide numbers from 1, positions in cm) | Does |
+|---|---|
+| `add_slide(title, body, layout="auto", at, subtitle, picture, table, notes)` | a slide in the template's layout for the content (title slide, content, two content, section, title only, or a layout name), filled; unused placeholders removed |
+| `insert_from(path, slides="2-4", at)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; another slide size is scaled and centred |
+| `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
+| `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
+| `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
+| `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)`, `chart(n, shape, rows)` | new table in the deck's style; fill a table; replace a chart's data |
+| `add_text(n, text, box, size, bold, color, align)` | a text box |
+| `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move, resize, restyle, delete, shrink to fit |
+| `layouts()`, `shapes(n)`, `check(slides, render)` | what is there; the layout check |
+
+Shapes are named by id, exact name, `"title"` or `"ph:N"` (`shapes(n)` or `pptx_edit.py list`).
+
+**Look at what you made.** After every build or round of edits run the check with `--render`
+(or `d.check(render=...)`), fix each problem it lists, and look at the pictures of the slides
+you touched before saying the deck is done: the check finds text that spills out and shapes on
+top of each other, but only your eyes find a slide that is crowded, unbalanced or off-message.
+Then change what you need and check again. Without PowerPoint there are no pictures; say so.
 
 ## What to say to the user
 
