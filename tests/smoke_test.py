@@ -671,10 +671,22 @@ def deck_story(d: Path) -> None:
           and pptx_story._looks_like_code("openssl req -new -key server.key -out server.csr")
           and not pptx_story._looks_like_code("git add で記録する変更を選ぶ")
           and not pptx_story._defines("結合テスト: 70%", "結合テスト")
-          and not pptx_story._defines("ChatGPT: chatgpt.com/pricing", "ChatGPT")
+          and not pptx_story._defines("Acme: acme.example.com/pricing", "Acme")
           and pptx_story._defines("コミット: ある時点の変更を、説明を付けて記録したもの", "コミット"), "")
     o = run(ROOT / "tests" / "story_bench.py", expect_ok=False)
     check("pptx_story on the benchmark decks: recall, noise and clean-deck findings within the bar",
+          o.strip().endswith("PASS"), o[-600:])
+    o = run(EDIT / "pptx_review.py", out)
+    check("pptx_review prints the deck's purpose, the titles read alone and the signals",
+          "**Looks like" in o and "## Titles read alone" in o and "## Signals" in o
+          and "references/story-review.md" in o, o[-600:])
+    o = run(EDIT / "pptx_review.py", out, "--type", "proposal")
+    check("pptx_review --type proposal checks for the answer up front and the ask",
+          "conclusion is not up front" in o and "do not ask for anything" in o, o[-600:])
+    check("pptx_review's method is shipped with the skill",
+          (ROOT / "office-edit" / "references" / "story-review.md").exists(), "")
+    o = run(ROOT / "tests" / "review_bench.py", expect_ok=False)
+    check("pptx_review on the benchmark titles and decks: titles, signals and deck type within the bar",
           o.strip().endswith("PASS"), o[-600:])
 
 

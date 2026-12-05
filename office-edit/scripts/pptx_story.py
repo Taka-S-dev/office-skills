@@ -47,6 +47,8 @@ CLOSING = re.compile(r"ご清聴|ありがとうございま|thank\s*you|^thanks
                      r"^以上$|^end$", re.I)
 SOURCES = re.compile(r"出典|参考(文献|資料|リンク)|引用元|references?$|sources?$|bibliography|^links$", re.I)
 APPENDIX = re.compile(r"^\s*[（(【\[]?参考|付録|補足|別紙|appendix|backup", re.I)
+ASKING = re.compile(r"お願い|ご判断|ご承認|ご決裁|ご検討|決めてほしい|次のステップ|次の一歩|今後の進め方|アクション|"
+                    r"next steps?|decision|we ask|action items?|call to action|お問い合わせ|ご相談|contact", re.I)
 URLISH = re.compile(r"\s*(https?://|www\.|[\w-]+(\.[\w-]+)+/?\S*\s*$)")
 CONTINUED = re.compile(r"\s*[（(](続き|続|つづき|cont(inued)?\.?|\d+\s*/\s*\d+)[)）]\s*$", re.I)
 ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,6}(?![A-Za-z0-9])")
@@ -447,16 +449,24 @@ def placement(slides: list[dict]) -> list[dict]:
     like another part. (A slide that repeats one in another part is told with the duplicate.)"""
     found = []
     flagged = set()
-    end = next((s for s in slides if s["kind"] in ("summary", "closing") and s["n"] > len(slides) / 2), None)
-    if end:
-        for s in slides:
-            if s["n"] > end["n"] and s["kind"] in ("content", "section"):
-                found.append({"kind": "order", "sure": "likely", "slides": [s["n"]],
-                              "message": f"Slide {s['n']} {s['title']!r} comes after the {end['kind']} slide "
-                                         f"({end['n']} {end['title']!r})",
-                              "evidence": ["move it to the part it belongs to, or title it as an appendix "
-                                           "(参考, 付録) if it is one"]})
-                flagged.add(s["n"])
+    late = [s for s in slides if s["n"] > len(slides) / 2]
+    summary = next((s for s in late if s["kind"] == "summary"), None)
+    closing = next((s for s in late if s["kind"] == "closing"), None)
+    for s in slides:
+        if s["kind"] not in ("content", "section"):
+            continue
+        if closing and s["n"] > closing["n"]:
+            end = closing                    # nothing belongs after the closing slide
+        elif summary and s["n"] > summary["n"] and not ASKING.search(s["title"]):
+            end = summary                    # the ask may follow the summary, nothing else
+        else:
+            continue
+        found.append({"kind": "order", "sure": "likely", "slides": [s["n"]],
+                      "message": f"Slide {s['n']} {s['title']!r} comes after the {end['kind']} slide "
+                                 f"({end['n']} {end['title']!r})",
+                      "evidence": ["move it to the part it belongs to, or title it as an appendix "
+                                   "(参考, 付録) if it is one"]})
+        flagged.add(s["n"])
     parts = [p for p in dict.fromkeys(s["part"] for s in slides) if p]
     if len(parts) < 2:
         return found
@@ -603,9 +613,12 @@ def _defines(line: str, term: str) -> bool:
     m = re.search(rf"(^|[\s「『(（・]){t}\s*([（(]|[:：]|とは|＝|=|って何)", line)
     if m and m.group(2) in ":：":
         rest = line[m.end():]
+        if re.match(r"\s*[\d$¥€£+\-]", rest):
+            return False                 # "初期費用: 80 万円" gives a value, not a meaning
         body = norm(rest)
-        # "ChatGPT: chatgpt.com/pricing" names a source, "結合テスト: 70%" reports a status
-        return (len(body) >= 6 and sum(c.isdigit() for c in body) < len(body) / 2
+        # "Acme: acme.example.com/pricing" names a source, "結合テスト: 70%" reports a status
+        # and "追加メモリ: O(log n)" a value: a meaning takes a phrase
+        return (len(body) >= 10 and sum(c.isdigit() for c in body) < len(body) / 2
                 and not URLISH.match(rest))
     return bool(m) or bool(re.search(rf"[（(]\s*{t}\s*[)）]", line))
 
@@ -647,8 +660,45 @@ def terms(slides: list[dict]) -> list[dict]:
 KINDS = ("order", "duplicate", "numbering", "agenda", "term")
 
 
+def answer_up_front(slides: list[dict]) -> int | None:
+    """An opening slide that gives the answer first (結論から), whatever its title: one of the first
+    two content slides, before the first part opens, whose lines several later slides go on to
+    explain. A problem slide whose numbers come back on the effect slide is not one: it sits in a
+    part, and its points go to one slide, not several."""
+    content = [s for s in slides if s["kind"] == "content"]
+    skip = _boilerplate(slides)
+    idf = _idf(content, skip)
+    first_section = next((s["n"] for s in slides if s["kind"] == "section"), len(slides) + 1)
+    opening = content[0]["n"] if content else 0
+    if any(s["kind"] == "summary" and s["n"] < max(first_section, opening + 1) for s in slides):
+        return None                      # the deck already opens with its summary (今月の要点)
+    for s in content[:2]:
+        if s["n"] > first_section:
+            break
+        terms_ = [x for x in s["top"] if re.match(r"^\s*([^\s:：、。]{2,15}?)\s*[:：]", x)
+                  and _defines(x, re.match(r"^\s*([^\s:：、。]{2,15}?)\s*[:：]", x).group(1))]
+        if s["top"] and len(terms_) >= len(s["top"]) / 2:
+            continue                   # a slide of terms and their meanings sets up the talk, it does not answer it
+        own = _line_sets(s, skip)
+        told, where = 0, set()
+        for _, tx in own:
+            hits = {o["n"] for o in content if o["n"] > s["n"]
+                    for _, ty in _line_sets(o, skip) + [(o["title"], set(tokens(o["title"])))]
+                    if line_alike(tx, ty, idf) >= 0.35}
+            if hits:
+                told += 1
+                where.add(min(hits))
+        if len(own) >= 2 and told / len(own) >= 0.5 and len(where) >= 2:
+            return s["n"]
+    return None
+
+
 def story(prs) -> dict:
     slides = read(prs)
+    up = answer_up_front(slides)
+    for s in slides:
+        if s["n"] == up:
+            s["kind"] = "summary"      # it repeats the body by design, like the summary at the end
     skip = _boilerplate(slides)
     vecs = _vectors([s for s in slides if s["kind"] in BODY_KINDS], skip)
     findings = duplicates(slides, vecs, skip) + placement(slides) + numbering(slides) + agenda(slides) + terms(slides)

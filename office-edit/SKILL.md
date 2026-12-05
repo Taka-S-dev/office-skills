@@ -1,18 +1,17 @@
 ---
 name: office-edit
 description: >-
-  Edit, update, fill in, or create Excel, Word and PowerPoint files (.xlsx .xlsm .docx .pptx)
-  safely, and do PDF page operations (merge, split, extract, rotate, bookmarks/しおり, convert
-  Office files to PDF), without any licensed skill. Use this whenever the user wants an office
-  file changed in any way: replace text or names across a document or deck, update cells or
-  formulas, add rows or a sheet, fill a template, bump a fiscal year, rename a company, insert a
-  table or picture, add, duplicate, delete or copy in slides from another deck, build slides from
-  an outline in the user's template, or produce a new .xlsx/.docx/.pptx deliverable. Also use for
+  Edit, fill in, or create Excel, Word and PowerPoint files (.xlsx .xlsm .docx .pptx) safely, and
+  do PDF page operations (merge, split, extract, rotate, bookmarks/しおり, convert Office files to
+  PDF), without any licensed skill. Use this whenever the user wants an office file changed in
+  any way: replace text across a document or deck, update cells or formulas, add rows or a sheet,
+  fill a template, insert a table or picture, add, delete or copy in slides, build slides from an
+  outline in the user's template, or produce a new .xlsx/.docx/.pptx deliverable. Also use for
   Japanese phrasing like "書き換えて", "更新して", "修正して", "差し替えて", "追記して", "作って" when an office file is
   the target. Covers recalculating formulas and checking for #REF! errors after an edit, and
   checking a deck for text that overflows its box or overlaps a picture (はみ出し, 重なり, かぶる) or
-  repeats itself and runs out of order (重複, 順番, 目次とずれ). For reading only, use office-read
-  instead.
+  repeats itself and runs out of order (重複, 順番, 目次とずれ), and reviewing whether a deck's story gets
+  its message across (伝わる構成か, 流れを見て). For reading only, use office-read instead.
 ---
 
 # office-edit
@@ -70,6 +69,7 @@ rather than guessing.
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
    | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up, pictures without alt text | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
    | PowerPoint: a deck that says a thing twice or out of order (重複・順番を確認して): a topic said again in other words, a slide whose points are already spread over others, slides left after the summary or closing slide, ①②④ or Step numbering that skips, an agenda that does not match the slides, a term used well before the slide that explains it | `python <skill>/scripts/pptx_story.py deck.pptx`; the steps are under "Duplicates and order" below |
+   | PowerPoint: whether a deck's story gets its message across (伝わる構成か見て, 流れを良くして): titles read alone, titles that only name a topic, where the conclusion is, what the deck asks for, problem before solution, a summary the body does not back, slides that carry too much | `python <skill>/scripts/pptx_review.py deck.pptx [--type proposal|report|explainer]`, then follow `references/story-review.md` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Insert or delete rows / columns in Excel, formulas and tables following (行を追加して); then fill them with xlsx_set | `python <skill>/scripts/xlsx_rows.py book.xlsx insert "売上!6" --count 2 --dry-run`, then without `--dry-run` (add `--extend` when the new rows belong to the list above a total) |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
@@ -251,6 +251,14 @@ for this, or after adding or moving slides yourself:
 When you add a slide yourself, look at the story map first: if a slide already covers the topic,
 change that slide instead, and pass `at=` so the new one lands where it belongs. `add_slide`
 says when another slide already has the same title.
+
+**Story review (伝わる構成か見て, ストーリーを良くして).** Read `references/story-review.md`
+first: it holds the structures that work for a proposal, a report and an explainer, and how to
+write the review. In short: settle the purpose and the audience (ask when `pptx_review.py` says
+`unsure`), run `pptx_story.py` and `pptx_review.py`, read the titles alone, compare with the
+structure for the purpose, then give the user the deck's message in one sentence, the findings
+in order of importance and the proposed storyline as old and new title lists side by side. Change
+nothing until the user agrees, and never invent a number to make a title say something.
 
 ## What to say to the user
 
