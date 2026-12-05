@@ -922,7 +922,7 @@ def estimate_table(it: Item) -> None:
                 have = sum(heights[r:r + down])
                 if need > have:                   # the last row it spans grows
                     heights[min(r + down, len(heights)) - 1] += need - have
-            c += span
+            c += 1                                # a cell covered by a merge is still listed in the row
     it.need_h, it.room_h, it.estimated = sum(heights), it.box.h, True
     it.text_box = Box(it.box.l, it.box.t, it.box.w, max(sum(heights), it.box.h))
 

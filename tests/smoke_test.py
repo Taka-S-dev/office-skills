@@ -1558,6 +1558,99 @@ def edit_invariants(d: Path) -> None:
     check("inspect, check, story and free_area leave the deck as it was", state(dk) == before, "")
 
 
+def edit_inputs(d: Path) -> None:
+    """Smaller cases from the same review: a picture under a "#" heading lands on the title
+    slide; a chart's CSV keeps a name with a comma in one field; a slide of another size is
+    centred even when its scale stays 1; a picture with an SVG version shows the new image; the
+    table estimate is not thrown by a merge in other columns."""
+    import io, contextlib, csv
+    from pptx import Presentation
+    from pptx.util import Cm, Pt
+    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    from PIL import Image
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_check as pc
+    quiet = contextlib.redirect_stdout
+
+    (d / "cover.md").write_text("# Cover\n![Evidence](red.png)\n\n## Next\n- point\n", encoding="utf-8")
+    with quiet(io.StringIO()):
+        dk = deck_mod.build(d / "sample.pptx", d / "cover.md", d / "cover.pptx", fit=False)
+    pics = [sh for sh in Presentation(d / "cover.pptx").slides[0].shapes if sh.shape_type == 13]
+    check("deck build puts a picture under a # heading on its title slide", len(pics) == 1, "")
+
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    cd = CategoryChartData()
+    cd.categories = ["Tokyo, Japan"]
+    cd.add_series("Sales, net", [123])
+    frame = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Cm(2), Cm(4), Cm(10), Cm(6), cd)
+    p.save(d / "csvchart.pptx")
+    o = run(EDIT / "pptx_edit.py", d / "csvchart.pptx", "chart", "1", "--shape", str(frame.shape_id), "--show")
+    rows = list(csv.reader(io.StringIO(o.strip())))
+    check("pptx_edit chart --show writes CSV that reads back: a comma stays inside its field",
+          rows == [["", "Sales, net"], ["Tokyo, Japan", "123"]], o)
+
+    sq = Presentation()
+    sq.slide_width = sq.slide_height = Cm(10)
+    sq.slides.add_slide(sq.slide_layouts[6]).shapes.add_textbox(Cm(1), Cm(1), Cm(3), Cm(1)).text = "SOURCE"
+    sq.save(d / "square.pptx")
+    wide = Presentation()
+    wide.slide_width, wide.slide_height = Cm(20), Cm(10)
+    wide.slides.add_slide(wide.slide_layouts[6])
+    wide.save(d / "wide.pptx")
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(d / "wide.pptx")
+        dk.insert_from(d / "square.pptx")
+    check("deck insert_from centres a slide of another size even when its scale stays 1",
+          abs(dk.slide(2).shapes[0].left / 360000 - 6) < 0.01, str(dk.slide(2).shapes[0].left / 360000))
+
+    Image.new("RGB", (100, 100), "red").save(d / "svg_old.png")
+    Image.new("RGB", (100, 100), "blue").save(d / "svg_new.png")
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    pic = s.shapes.add_picture(str(d / "svg_old.png"), Cm(2), Cm(4), Cm(3), Cm(3))
+    svg = Part.load(PackURI("/ppt/media/image9.svg"), "image/svg+xml", p.part.package,
+                    b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+    rid = s.part.relate_to(svg, RT.IMAGE)
+    lst, ext = OxmlElement("a:extLst"), OxmlElement("a:ext")
+    ext.set("uri", "{96DAC541-7B7A-43D3-8B79-37D633B846F1}")
+    ext.append(ext.makeelement("{http://schemas.microsoft.com/office/drawing/2016/SVG/main}svgBlip",
+                               {"{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed": rid}))
+    lst.append(ext)
+    pic._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}blip").append(lst)
+    p.save(d / "svgpic.pptx")
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(d / "svgpic.pptx")
+        dk.picture(1, d / "svg_new.png", replace=pic.shape_id)
+        dk.save(d / "svgpic_out.pptx", backup=False)
+    got = Presentation(d / "svgpic_out.pptx").slides[0]
+    check("deck picture replace on a picture with an SVG version: the SVG goes, the new image shows",
+          "svgBlip" not in got.shapes[0]._element.xml and got.shapes[0].image.blob == (d / "svg_new.png").read_bytes()
+          and not any(str(r.target_ref).endswith(".svg") for r in got.part.rels.values()), "")
+
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    t = s.shapes.add_table(1, 3, Cm(2), Cm(4), Cm(15), Cm(1)).table
+    for c, txt in enumerate(["A", "", "HelloWorld"]):
+        t.cell(0, c).text = txt
+        if txt:
+            t.cell(0, c).text_frame.paragraphs[0].runs[0].font.size = Pt(12)
+
+    def need():
+        it = pc.collect(s, 1)[0]
+        pc.estimate(it)
+        return it.need_h
+    before = need()
+    t.cell(0, 0).merge(t.cell(0, 1))
+    check("pptx_check: merging two cells does not change the estimate for a third cell left alone",
+          abs(need() - before) < 1, f"{before} -> {need()}")
+
 
 def groups_turned(d: Path) -> None:
     """A shape in a group that is turned is checked where it is drawn (before, the group's
@@ -2599,6 +2692,7 @@ def main() -> int:
         picture_swap_look(d)
         story_hidden(d)
         edit_invariants(d)
+        edit_inputs(d)
         groups_turned(d)
         deck_saved_twice(d)
         deck_combined_edits(d)

@@ -309,8 +309,10 @@ class Deck:
         pkg = self.prs.part.package
         sw, sh_ = src.slide_width, src.slide_height
         dw, dh = self.prs.slide_width, self.prs.slide_height
-        scale = min(dw / sw, dh / sh_) if fit and (sw, sh_) != (dw, dh) else 1.0
-        dx, dy = (dw - sw * scale) / 2, (dh - sh_ * scale) / 2
+        moved = fit and (sw, sh_) != (dw, dh)
+        scale = min(dw / sw, dh / sh_) if moved else 1.0
+        # centred even when the scale stays 1 (a 10 x 10 cm slide in a 20 x 10 cm deck)
+        dx, dy = ((dw - sw * scale) / 2, (dh - sh_ * scale) / 2) if moved else (0, 0)
         done: dict = {}
         added, msgs = [], []
         cache = self.__dict__.setdefault("_designs", {})
@@ -344,7 +346,7 @@ class Deck:
                                 dropped += 1
                 else:
                     pe._set_rel(part, rId, rel.reltype, _copy_tree(rel.target_part, pkg, done), False)
-            if scale != 1.0:
+            if moved:
                 _scale_shapes(part._element, scale, dx, dy)
             pe.copy_notes(s, part.slide)
             added.append(len(self.prs.slides))
@@ -355,7 +357,7 @@ class Deck:
             for part in list(done.values()):
                 if getattr(part, "content_type", "").endswith("slideMaster+xml"):
                     self._register_master(part, used_layouts, scale, dx, dy)
-        if scale != 1.0:
+        if moved:
             print(f"[deck] {Path(path).name} has another slide size: shapes scaled by {scale:.2f} and centred; "
                   "text sizes are unchanged, so check the result")
         if at is not None:
@@ -515,7 +517,7 @@ class Deck:
         mlst.append(el)
         for k, (lid, _) in enumerate(kept, start=1):
             lid.set("id", str(nxt + k))
-        if scale != 1.0:
+        if scale != 1.0 or dx or dy:
             _scale_shapes(mel, scale, dx, dy)
             for _, layout in kept:
                 _scale_shapes(layout._element, scale, dx, dy)
@@ -1517,9 +1519,14 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
     for i, s in enumerate(parse_outline(outline.read_text(encoding="utf-8"), outline.parent)):
         body = "\n".join(s["body"]) or None
         if s["level"] == 1:
+            if s["table"]:
+                raise EditError(f"slide {s['title']!r} is a title or section slide (#), which takes no table; "
+                                "put the table on a slide of its own (##)")
             plan.append((s["title"], len(d.prs.slides) + 1))
             layout = s["layout"] or ("title_slide" if i == 0 else "section")
-            d.add_slide(title=s["title"], subtitle=body, layout=layout, notes="\n".join(s["notes"]) or None)
+            n = d.add_slide(title=s["title"], subtitle=body, layout=layout, notes="\n".join(s["notes"]) or None)
+            if s["picture"]:                     # a cover picture: in the slide's empty area
+                d.picture(n, s["picture"], box="free", alt=s["alt"])
         else:
             chart = s["table"] if s["chart"] and s["table"] else None
             d.add_slide(title=s["title"], body=body, picture=s["picture"], alt=s["alt"],

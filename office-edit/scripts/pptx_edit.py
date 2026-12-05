@@ -737,10 +737,12 @@ def cmd_chart(prs, a) -> bool:
     cats = list(plot.categories) if plot is not None else []
     series = [s for p in chart.plots for s in p.series]
     if a.show or not a.data:
-        print(",".join(["", *[s.name for s in series]]))
+        import csv
+        w = csv.writer(sys.stdout, lineterminator="\n")   # a name with a comma stays one field
+        w.writerow(["", *[s.name for s in series]])
         for i, c in enumerate(cats):
-            print(",".join([str(c), *["" if i >= len(s.values) or s.values[i] is None else f"{s.values[i]:g}"
-                                      for s in series]]))
+            w.writerow([str(c), *["" if i >= len(s.values) or s.values[i] is None else f"{s.values[i]:g}"
+                                  for s in series]])
         return False
     xml = chart._chartSpace.xml
     if any(t in xml for t in ("<c:scatterChart", "<c:bubbleChart")):
@@ -999,9 +1001,22 @@ def _swap_image(slide, pic, img: Path) -> str:
     image has other proportions than the old, it is cropped (evenly, from the middle) to the
     proportions the picture shows, so it is not stretched. Returns what was done to the crop."""
     from PIL import Image
+    if img.suffix.lower() == ".svg":
+        raise EditError("an SVG picture cannot be swapped in here; save it as PNG first")
     blip = pic._element.find(".//a:blip", _NS)
     if blip is None:
         raise EditError("the picture holds no image to swap; use --refit")
+    # Office keeps an SVG beside its PNG stand-in (a:extLst/a:ext/asvg:svgBlip) and shows the SVG:
+    # left there, the old drawing would still be what the slide shows
+    svg_rids = []
+    for ext in list(blip.iter(f"{{{_A}}}ext")):
+        svg = next((c for c in ext if c.tag.rsplit("}", 1)[-1] == "svgBlip"), None)
+        if svg is not None:
+            svg_rids.append(svg.get("{%s}embed" % _NS["r"]))
+            ext.getparent().remove(ext)
+    lst = blip.find("a:extLst", _NS)
+    if lst is not None and not len(lst):
+        blip.remove(lst)
     rid_attr = "{%s}embed" % _NS["r"]
     old_rid = blip.get(rid_attr)
     old_part = slide.part.rels[old_rid].target_part if old_rid in slide.part.rels else None
@@ -1043,8 +1058,11 @@ def _swap_image(slide, pic, img: Path) -> str:
         cut = max(crop.values()) * 2
         note = (f"the new image has other proportions, so {cut:.0%} of its "
                 f"{'width' if crop['l'] else 'height'} is cropped evenly to fill the box" if cut > 0.001 else "")
-    if old_rid and old_rid != new_rid and f'"{old_rid}"' not in slide.part.blob.decode("utf-8"):
-        slide.part.drop_rel(old_rid)
+    for rid in [old_rid, *svg_rids]:
+        if rid and rid != new_rid and rid in slide.part.rels and f'"{rid}"' not in slide.part.blob.decode("utf-8"):
+            slide.part.drop_rel(rid)
+    if svg_rids:
+        note = "its SVG version was taken out, so the new image is what shows" + (f"; {note}" if note else "")
     return note
 
 
