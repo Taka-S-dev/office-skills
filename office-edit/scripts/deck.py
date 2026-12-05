@@ -317,6 +317,126 @@ class Deck:
             print(f"[deck] slide {n} of {Path(path).name} is now slide {to} ({note})")
         return added
 
+    def paste_shapes(self, slide: int, path, from_slide: int = 1, shapes=None, box=None, into=None,
+                     scale_text: bool = True) -> list[int]:
+        """Copy shapes from a slide of another deck onto a slide of this one: a drawn diagram, a
+        block of a figure, a logo. Pictures, charts and links come along, shape ids are made
+        unique, and connectors stay attached to the shapes they join. shapes: ids or names on
+        that slide (default: every shape but the placeholders). box [left, top, width, height] in
+        cm, "free", or into=shape: the shapes are scaled together to fit it, proportions kept and
+        centred, and their text sizes follow (scale_text=False keeps them). Without a box they
+        keep their place, scaled if the slide sizes differ. Colours and fonts given as theme
+        colours and fonts take this deck's theme. Returns the ids of the pasted shapes."""
+        from pptx import Presentation
+        src = Presentation(path)
+        name = Path(path).name
+        if not 1 <= int(from_slide) <= len(src.slides):
+            raise EditError(f"{name} has {len(src.slides)} slide(s), no slide {from_slide}")
+        s = src.slides[int(from_slide) - 1]
+        if shapes is None:
+            picked = [sh for sh in s.shapes if not sh.is_placeholder]
+        else:
+            wanted = [str(w).strip() for w in (shapes if isinstance(shapes, (list, tuple)) else str(shapes).split(","))]
+            picked = []
+            for w in wanted:
+                hit = [sh for sh in s.shapes if str(sh.shape_id) == w or sh.name == w]
+                if not hit:
+                    raise EditError(f"slide {from_slide} of {name} has no shape {w!r}; "
+                                    f"shapes: {', '.join(f'{sh.shape_id} {sh.name!r}' for sh in s.shapes)}")
+                if hit[0].is_placeholder:
+                    raise EditError(f"shape {w!r} is a placeholder: its text belongs to that slide's layout; "
+                                    "set the text with text() instead")
+                picked.append(hit[0])
+            chosen = {id(p._element) for p in picked}
+            picked = [sh for sh in s.shapes if id(sh._element) in chosen]      # keep the stacking order
+        if not picked:
+            raise EditError(f"slide {from_slide} of {name} has no shapes to paste besides placeholders")
+
+        # where they go: one scale for all, so a diagram keeps its proportions
+        l0 = min(sh.left for sh in picked)
+        t0 = min(sh.top for sh in picked)
+        w0 = max(sh.left + sh.width for sh in picked) - l0 or 1
+        h0 = max(sh.top + sh.height for sh in picked) - t0 or 1
+        target = None
+        if into is not None:
+            holder = self.shape(slide, into)
+            target = (holder.left, holder.top, holder.width, holder.height)
+            if holder.is_placeholder and not (holder.has_text_frame and holder.text_frame.text.strip()):
+                holder._element.getparent().remove(holder._element)    # an empty placeholder makes room
+        elif box is not None:
+            if box == "free":
+                box = self.free_area(slide)
+            target = tuple(_cm(v) for v in box)
+        if target:
+            bl, bt, bw, bh = target
+            scale = min(bw / w0, bh / h0)
+            dx, dy = bl + (bw - w0 * scale) / 2 - l0 * scale, bt + (bh - h0 * scale) / 2 - t0 * scale
+        else:
+            sw, sh_ = src.slide_width, src.slide_height
+            dw, dh = self.prs.slide_width, self.prs.slide_height
+            scale = min(dw / sw, dh / sh_) if (sw, sh_) != (dw, dh) else 1.0
+            dx, dy = (dw - sw * scale) / 2, (dh - sh_ * scale) / 2
+
+        dest = self.slide(slide)
+        part, pkg = dest.part, self.prs.part.package
+        tree = dest.shapes._spTree
+        P, A, R = _NS["p"], _NS["a"], _NS["r"]
+        next_id = max([int(e.get("id")) for e in tree.iter(f"{{{P}}}cNvPr")] + [1]) + 1
+        done: dict = {}
+        ids: dict = {}
+        copies, dropped = [], 0
+        for sh in picked:
+            el = copy.deepcopy(sh._element)
+            for c in el.iter(f"{{{P}}}cNvPr"):
+                ids[c.get("id")] = str(next_id)
+                c.set("id", str(next_id))
+                next_id += 1
+            for node in list(el.iter()):
+                for key, val in list(node.attrib.items()):
+                    if not key.startswith(f"{{{R}}}") or val not in s.part.rels:
+                        continue
+                    rel = s.part.rels[val]
+                    if rel.is_external:
+                        node.set(key, part.relate_to(rel.target_ref, rel.reltype, is_external=True))
+                    elif rel.reltype.endswith("/slide"):            # a link to a slide of the other deck
+                        node.getparent().remove(node)
+                        dropped += 1
+                    else:
+                        node.set(key, part.relate_to(_copy_tree(rel.target_part, pkg, done), rel.reltype))
+            xfrm = _xfrm_of(el)
+            if xfrm is not None and xfrm.find("a:off", _NS) is not None:
+                off, ext = xfrm.find("a:off", _NS), xfrm.find("a:ext", _NS)
+                off.set("x", str(int(round(int(off.get("x")) * scale + dx))))
+                off.set("y", str(int(round(int(off.get("y")) * scale + dy))))
+                ext.set("cx", str(int(round(int(ext.get("cx")) * scale))))
+                ext.set("cy", str(int(round(int(ext.get("cy")) * scale))))
+            if scale_text and abs(scale - 1) > 0.01:
+                for tag in ("rPr", "defRPr", "endParaRPr"):
+                    for r in el.iter(f"{{{A}}}{tag}"):
+                        if r.get("sz"):
+                            r.set("sz", str(max(100, int(round(int(r.get("sz")) * scale / 50)) * 50)))
+                # the space around and between lines shrinks with the text, or a scaled-down box
+                # keeps full-size margins and its smaller text no longer fits
+                for body in el.iter(f"{{{A}}}bodyPr"):
+                    for side, default in (("lIns", 91440), ("rIns", 91440), ("tIns", 45720), ("bIns", 45720)):
+                        body.set(side, str(int(round(int(body.get(side, default)) * scale))))
+                for pts in el.iter(f"{{{A}}}spcPts"):
+                    pts.set("val", str(int(round(int(pts.get("val")) * scale))))
+            copies.append(el)
+        for el in copies:                    # connectors follow the shapes they join, or let go
+            for tag in ("stCxn", "endCxn"):
+                for c in list(el.iter(f"{{{A}}}{tag}")):
+                    if c.get("id") in ids:
+                        c.set("id", ids[c.get("id")])
+                    else:
+                        c.getparent().remove(c)
+            tree.append(el)
+        new_ids = [int(el.find(".//p:cNvPr", _NS).get("id")) for el in copies]
+        note = f"scaled by {scale:.2f}" + (", text sizes too" if scale_text and abs(scale - 1) > 0.01 else "")
+        print(f"[deck] slide {slide}: {len(copies)} shape(s) pasted from slide {from_slide} of {name} ({note})"
+              + (f"; {dropped} link(s) to its other slides removed" if dropped else ""))
+        return new_ids
+
     def _register_master(self, master, used_layouts: set, scale: float, dx: float, dy: float) -> None:
         """Add a slide master copied from another deck: keep only the layouts the copied slides
         use, give it and its layouts ids no other master or layout has, list it in the
@@ -1252,8 +1372,8 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 
 # -- CLI -------------------------------------------------------------------------------------
 
-OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
-       "chart", "add_text", "notes", "comment", "sections", "place", "restore", "style", "remove", "fit", "fit_all")
+OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
+       "add_table", "add_chart", "chart", "add_text", "notes", "comment", "sections", "place", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:

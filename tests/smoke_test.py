@@ -535,6 +535,89 @@ def deck_keep_design(d: Path) -> None:
         check("PowerPoint opens a deck with a second design copied in", "OK" in o, o)
 
 
+def deck_paste_shapes(d: Path) -> None:
+    """paste_shapes copies a drawn figure from another deck's slide into a box on a slide: the
+    placeholders stay behind, ids are unique, the connector still joins its two boxes, the
+    picture and the web link come along, everything sits in the box, text is scaled with it, and
+    theme colours stay theme colours; a placeholder or an unknown shape is refused."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.enum.dml import MSO_THEME_COLOR
+    from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+    from pptx.util import Cm, Pt
+    from PIL import Image
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    img = d / "paste.png"
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(img)
+    src = Presentation()                                  # 4:3, another size than the target
+    sl = src.slides.add_slide(src.slide_layouts[5])       # title only: the title must not come along
+    sl.shapes.title.text = "図の見出し"
+    a = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(2), Cm(4), Cm(6), Cm(3))
+    a.fill.solid()
+    a.fill.fore_color.theme_color = MSO_THEME_COLOR.ACCENT_1
+    run_ = a.text_frame.paragraphs[0].add_run()
+    run_.text, run_.font.size = "開始", Pt(20)
+    run_.hyperlink.address = "https://example.com/flow"
+    b = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(14), Cm(4), Cm(6), Cm(3))
+    line = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 0, 0)
+    line.begin_connect(a, 3)
+    line.end_connect(b, 1)
+    sl.shapes.add_picture(str(img), Cm(2), Cm(9), Cm(4), Cm(2))
+    src_path = d / "figure_src.pptx"
+    src.save(src_path)
+
+    out = d / "pasted.pptx"
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(d / "layout.pptx")
+        n = dk.add_slide(title="図を貼る", layout="title_only")
+        got = dk.paste_shapes(n, src_path, box=[3, 5, 9, 6])
+        again = dk.paste_shapes(n, src_path, shapes="Picture 5", box=[20, 5, 4, 2])
+        dk.save(out, backup=False)
+    prs = Presentation(out)
+    s = prs.slides[n - 1]
+    by_id = {sh.shape_id: sh for sh in s.shapes}
+    all_ids = [int(e.get("id")) for e in s._element.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")]
+    new = [by_id[i] for i in got]
+    check("deck paste_shapes: 4 drawn shapes come, the title placeholder does not, ids unique",
+          len(got) == 4 and not any(sh.is_placeholder for sh in new) and len(all_ids) == len(set(all_ids))
+          and len(again) == 1, f"{got} {again} {all_ids}")
+    cxn = next(sh for sh in new if sh.shape_type == 9)    # MSO_SHAPE_TYPE.LINE
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    st, en = cxn._element.find(f".//{A}stCxn"), cxn._element.find(f".//{A}endCxn")
+    check("deck paste_shapes: the connector still joins the two pasted boxes",
+          st is not None and en is not None and {int(st.get("id")), int(en.get("id"))} == set(got[:2]),
+          f"{None if st is None else st.get('id')} {None if en is None else en.get('id')} {got}")
+    pics = [sh for sh in s.shapes if sh.shape_type == 13]
+    check("deck paste_shapes: pictures come with their image, the web link with it",
+          len(pics) == 2 and all(p.image.blob[:4] == b"\x89PNG" for p in pics)
+          and any(r.is_external and r.target_ref == "https://example.com/flow" for r in s.part.rels.values()),
+          f"{len(pics)}")
+    l, t, r_, b_ = (min(sh.left for sh in new), min(sh.top for sh in new),
+                    max(sh.left + sh.width for sh in new), max(sh.top + sh.height for sh in new))
+    box = (Cm(3), Cm(5), Cm(12), Cm(11))
+    first = new[0]
+    sz = first.text_frame.paragraphs[0].runs[0].font.size.pt
+    check("deck paste_shapes: the figure fits the box, centred, text and its margins scaled, theme colour kept",
+          l >= box[0] - 2 and t >= box[1] - 2 and r_ <= box[2] + 2 and b_ <= box[3] + 2
+          and (abs(l - box[0]) < 2 or abs(t - box[1]) < 2) and 8 <= sz < 20
+          and first.fill.fore_color.theme_color == MSO_THEME_COLOR.ACCENT_1
+          and first.text_frame.margin_left < Cm(0.25),           # margins shrink with the text
+          f"{(l, t, r_, b_)} {box} {sz} {first.text_frame.margin_left}")
+    errors = []
+    for bad in ("Title 1", "no such shape"):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                dk.paste_shapes(n, src_path, shapes=bad)
+        except deck_mod.EditError as e:
+            errors.append(str(e))
+    check("deck paste_shapes refuses a placeholder and an unknown shape, saying which",
+          len(errors) == 2 and "placeholder" in errors[0] and "no shape 'no such shape'" in errors[1], str(errors))
+    if have_powerpoint():
+        o = pptx_power_open([out])
+        check("PowerPoint opens a deck with shapes pasted in", "OK" in o, o)
+
+
 def deck_autofit(d: Path) -> None:
     """build shrinks text that does not fit its placeholder (never below 12 pt) and says when that
     is not enough; --no-fit leaves it."""
@@ -1581,6 +1664,7 @@ def main() -> int:
         deck_groups(d)
         deck_charts(d)
         deck_keep_design(d)
+        deck_paste_shapes(d)
         deck_autofit(d)
         pptx_rotation(d)
         pptx_font_learning(d)

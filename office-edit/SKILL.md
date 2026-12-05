@@ -189,6 +189,7 @@ Pick the way in that fits:
 |---|---|
 | `add_slide(title, body, layout="auto", at, subtitle, picture, table, notes)` | a slide in the template's layout for the content (title slide, content, two content, section, title only, or a layout name), filled; unused placeholders removed |
 | `insert_from(path, slides="2-4", at, keep_design=False)` | slides of another deck with their pictures and charts, on this deck's layout of the same name or kind; `keep_design=True` keeps the other deck's look (its master, the layouts used and its theme come along); another slide size is scaled and centred |
+| `paste_shapes(n, path, from_slide=1, shapes=None, box=None / into=shape)` | shapes of another deck's slide (a diagram drawn elsewhere, a figure block) onto slide n, with their pictures, charts and links; ids made unique, connectors stay attached; with a box (or `"free"`, or a shape's box) they are scaled together to fit, text sizes too; theme colours take this deck's theme |
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
