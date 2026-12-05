@@ -220,7 +220,8 @@ def read(prs) -> list[dict]:
                                         or (sections.get(n) and norm(sections[n]) == norm(title))) else
                 "content")
         out.append({"n": n, "section": sections.get(n, ""), "kind": kind, "title": title,
-                    "lines": lines, "top": top, "tables": tables, "charts": charts, "code": sorted(code)})
+                    "lines": lines, "top": top, "tables": tables, "charts": charts, "code": sorted(code),
+                    "hidden": slide._element.get("show") in ("0", "false")})
     # the part each slide belongs to: PowerPoint's sections, else the section header slides
     if any(s["section"] for s in out):
         for s in out:
@@ -449,7 +450,8 @@ def placement(slides: list[dict]) -> list[dict]:
     like another part. (A slide that repeats one in another part is told with the duplicate.)"""
     found = []
     flagged = set()
-    late = [s for s in slides if s["n"] > len(slides) / 2]
+    pos = {s["n"]: i for i, s in enumerate(slides, start=1)}     # place in the talk, hidden slides left out
+    late = [s for s in slides if pos[s["n"]] > len(slides) / 2]
     summary = next((s for s in late if s["kind"] == "summary"), None)
     closing = next((s for s in late if s["kind"] == "closing"), None)
     for s in slides:
@@ -695,17 +697,30 @@ def answer_up_front(slides: list[dict]) -> int | None:
     return None
 
 
-def story(prs) -> dict:
+def story(prs, with_hidden: bool = False) -> dict:
+    """Findings on the deck's story. Hidden slides (backup slides kept out of the show) are left
+    out of the order, numbering, agenda and term checks, which follow the talk as shown, unless
+    with_hidden; they are still compared for duplicates, with a note, since a backup slide often
+    repeats a shown one on purpose."""
     slides = read(prs)
-    up = answer_up_front(slides)
+    flow = slides if with_hidden else [s for s in slides if not s["hidden"]]
+    up = answer_up_front(flow)
     for s in slides:
         if s["n"] == up:
             s["kind"] = "summary"      # it repeats the body by design, like the summary at the end
     skip = _boilerplate(slides)
     vecs = _vectors([s for s in slides if s["kind"] in BODY_KINDS], skip)
-    findings = duplicates(slides, vecs, skip) + placement(slides) + numbering(slides) + agenda(slides) + terms(slides)
+    hidden = {s["n"] for s in slides if s["hidden"]}
+    dups = duplicates(slides, vecs, skip)
+    for f in dups:
+        among = sorted(hidden & set(f["slides"]))
+        if among:
+            f["sure"] = "check"
+            f["evidence"].append(f"slide(s) {', '.join(map(str, among))} hidden: a backup slide may repeat a "
+                                 "shown one on purpose")
+    findings = dups + placement(flow) + numbering(flow) + agenda(flow) + terms(flow)
     findings.sort(key=lambda f: (f["sure"] != "likely", KINDS.index(f["kind"])))
-    return {"slides": slides, "findings": findings,
+    return {"slides": slides, "findings": findings, "hidden": sorted(hidden), "with_hidden": with_hidden,
             "left_out": [(s["n"], s["kind"]) for s in slides
                          if s["kind"] in ("agenda", "summary", "closing", "sources", "appendix")],
             "boilerplate": sorted(skip)}
@@ -733,10 +748,16 @@ def to_markdown(src: Path, rep: dict) -> str:
     likely = sum(f["sure"] == "likely" for f in rep["findings"])
     out = [f"# pptx_story: {src.name}", "",
            f"{len(rep['slides'])} slide(s), {len(rep['findings'])} finding(s) ({likely} likely). Findings are "
-           "candidates: read the slides named and decide.", "", "## Story", "",
-           "| # | Part | Kind | Title | Says |", "|---|---|---|---|---|"]
+           "candidates: read the slides named and decide.", ""]
+    if rep.get("hidden"):
+        out += [f"Hidden slide(s) {', '.join(map(str, rep['hidden']))}: "
+                + ("checked with the others (--with-hidden)." if rep.get("with_hidden") else
+                   "left out of the order, numbering, agenda and term checks, which follow the talk as shown "
+                   "(--with-hidden to include them); compared for duplicates."), ""]
+    out += ["## Story", "", "| # | Part | Kind | Title | Says |", "|---|---|---|---|---|"]
     for s in rep["slides"]:
-        out.append(f"| {s['n']} | {cell(s['part'])} | {s['kind']} | {cell(s['title'])} | {cell(_says(s))} |")
+        kind = s["kind"] + (", hidden" if s.get("hidden") else "")
+        out.append(f"| {s['n']} | {cell(s['part'])} | {kind} | {cell(s['title'])} | {cell(_says(s))} |")
     out.append("")
     if rep["findings"]:
         out += ["## Findings", ""]
@@ -763,14 +784,18 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--with-hidden", action="store_true",
+                    help="check the order, numbering, agenda and terms with the hidden slides too (the deck as "
+                         "handed out, not as shown)")
     a = ap.parse_args(argv)
     if not a.file.exists():
         sys.exit(f"[pptx_story] file not found: {a.file}")
     from pptx import Presentation
-    rep = story(Presentation(a.file))
+    rep = story(Presentation(a.file), with_hidden=a.with_hidden)
     if a.json:
         print(json.dumps({"file": str(a.file), "slides": rep["slides"], "findings": rep["findings"],
-                          "left_out": rep["left_out"]}, ensure_ascii=False, indent=1, default=str))
+                          "left_out": rep["left_out"], "hidden": rep["hidden"]},
+                         ensure_ascii=False, indent=1, default=str))
     else:
         print(to_markdown(a.file, rep))
     return 1 if rep["findings"] else 0

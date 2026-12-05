@@ -274,14 +274,18 @@ def _weight(text: str) -> int:
     return ja + 5 * len(re.findall(r"[A-Za-z]+", text))
 
 
-def review(prs, kind: str | None = None) -> dict:
-    slides = ps.read(prs)
+def review(prs, kind: str | None = None, with_hidden: bool = False) -> dict:
+    every = ps.read(prs)
+    # the story the audience sees: hidden (backup) slides are not part of it unless asked
+    slides = every if with_hidden else [s for s in every if not s["hidden"]]
     guess, scores, why = deck_type(slides)
     told_type = kind is not None
     kind = kind or guess
     content = [s for s in slides if s["kind"] == "content"]
     n_all = len(slides)
-    out: dict = {"type": kind, "type_guess": guess, "type_scores": scores, "type_words": why, "signals": []}
+    out: dict = {"type": kind, "type_guess": guess, "type_scores": scores, "type_words": why, "signals": [],
+                 "hidden": [s["n"] for s in every if s["hidden"]], "with_hidden": with_hidden}
+    pos = {s["n"]: i for i, s in enumerate(slides, start=1)}     # place in the talk
 
     def signal(name, level, message, slides_=(), items=()):
         out["signals"].append({"name": name, "level": level, "message": message,
@@ -309,12 +313,12 @@ def review(prs, kind: str | None = None) -> dict:
 
     # where the conclusion is, and the ask
     concl = [s for s in slides if s["kind"] in ("summary",) or (s["kind"] == "content" and CONCLUSION.search(s["title"]))]
-    first_body = next((s["n"] for s in slides if s["kind"] in ("content", "summary", "section")), 1)
-    early = [s for s in concl if s["n"] <= first_body + 1]
+    first_body = next((pos[s["n"]] for s in slides if s["kind"] in ("content", "summary", "section")), 1)
+    early = [s for s in concl if pos[s["n"]] <= first_body + 1]
     up = ps.answer_up_front(slides)
     if not early and up:
         early = [s for s in slides if s["n"] == up]     # an opening slide whose points the body explains
-    late = [s for s in concl if s["n"] > n_all / 2]
+    late = [s for s in concl if pos[s["n"]] > n_all / 2]
     out["conclusion"] = {"early": [s["n"] for s in early], "late": [s["n"] for s in late]}
     cover = next((s for s in slides if s["kind"] == "title"), None)
     told = [x for x in (cover["lines"] if cover else []) if title_kind(x) == "point"]
@@ -360,7 +364,7 @@ def review(prs, kind: str | None = None) -> dict:
     skip = ps._boilerplate(slides)
     vecs = ps._vectors(content, skip)
     idf = ps._idf(content, skip)
-    for summ in [s for s in slides if s["kind"] == "summary" and s["n"] > n_all / 2]:
+    for summ in [s for s in slides if s["kind"] == "summary" and pos[s["n"]] > n_all / 2]:
         matches, unsupported = [], []
         before = [s for s in content if s["n"] < summ["n"]]
         known = set()
@@ -454,6 +458,10 @@ def to_markdown(src: Path, rep: dict) -> str:
                                                           if rep["type_words"] and t != "unsure" else "")
                + (f"; scores {rep['type_scores']}" if t == "unsure" else ""))
     out += ["Confirm the purpose and the audience before judging; rerun with --type if the guess is wrong.", ""]
+    if rep.get("hidden"):
+        out += [f"Hidden slide(s) {', '.join(map(str, rep['hidden']))}: "
+                + ("read with the others (--with-hidden)." if rep.get("with_hidden") else
+                   "left out, as the audience does not see them (--with-hidden to include them)."), ""]
     out += ["## Titles read alone", "", "Read these as if they were the whole talk. Does the story hold?", ""]
     for x in rep["titles"]:
         mark = {"topic": "  (topic only)", "point": ""}.get(x["says"], f"  [{x['kind']}]")
@@ -477,11 +485,12 @@ def main(argv=None) -> int:
     ap.add_argument("file", type=Path)
     ap.add_argument("--type", choices=["proposal", "report", "explainer"])
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--with-hidden", action="store_true", help="read the hidden slides too")
     a = ap.parse_args(argv)
     if not a.file.exists():
         sys.exit(f"[pptx_review] file not found: {a.file}")
     from pptx import Presentation
-    rep = review(Presentation(a.file), a.type)
+    rep = review(Presentation(a.file), a.type, a.with_hidden)
     if a.json:
         print(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
     else:

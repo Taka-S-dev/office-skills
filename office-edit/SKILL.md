@@ -236,6 +236,8 @@ for this, or after adding or moving slides yourself:
    `likely` or `check`. Findings are candidates, not verdicts: read the slides named
    (`deck.py inspect deck.pptx --slides 4,9`) before deciding. `check` findings are often meant
    (a problem slide and the slide with its fix share words); dismiss those with a reason.
+   Hidden slides are marked and left out of the order, numbering, agenda and term checks, which
+   follow the talk as shown; `--with-hidden` checks the deck as handed out.
 2. Decide each one, using the story map to see where the topic belongs:
    - two slides on one topic: keep the one at the place the story needs it (when the finding
      says one of them sits away from its part, keep the other), carry over every line, figure

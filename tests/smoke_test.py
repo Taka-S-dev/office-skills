@@ -1361,6 +1361,31 @@ def picture_swap_look(d: Path) -> None:
           "in how they look" in o and "picture (image file)" in o and "No differences" not in o, o)
 
 
+def story_hidden(d: Path) -> None:
+    """Hidden (backup) slides are marked in the story map, kept out of the order and numbering
+    checks of the talk as shown, and compared for duplicates with a note; the review reads the
+    shown slides. Before, a hidden copy of a step broke the numbering and read like a duplicate
+    to remove, with nothing to say it was hidden."""
+    from pptx import Presentation
+    p = Presentation()
+    for t, b in (("はじめに", "今日は売上の改善策を説明します"),
+                 ("手順1 データを集める", "売上データを月ごとに集計する\n顧客ごとの購入回数を出す"),
+                 ("予備: 手順1 データを集める", "売上データを月ごとに集計する\n顧客ごとの購入回数を出す"),
+                 ("手順2 分析する", "購入回数で顧客を分ける\n離れた顧客を見つける"), ("まとめ", "データを集めて分析する")):
+        s = p.slides.add_slide(p.slide_layouts[1])
+        s.shapes.title.text, s.placeholders[1].text = t, b
+    p.slides[2]._element.set("show", "0")
+    p.save(d / "hidden.pptx")
+    o = run(EDIT / "pptx_story.py", d / "hidden.pptx", expect_ok=False)
+    o_all = run(EDIT / "pptx_story.py", d / "hidden.pptx", "--with-hidden", expect_ok=False)
+    check("pptx_story marks a hidden slide, leaves it out of the numbering, notes it on the duplicate",
+          "| 3 |  | content, hidden |" in o and "### Numbering" not in o and "### Duplicate (1)" in o
+          and "hidden: a backup slide may repeat" in o and "### Numbering" in o_all, o)
+    o = run(EDIT / "pptx_review.py", d / "hidden.pptx", expect_ok=False)
+    check("pptx_review reads the shown slides and says which are hidden",
+          "Hidden slide(s) 3: left out" in o and "3. 予備" not in o and "4. 手順2" in o, o)
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -2324,6 +2349,7 @@ def main() -> int:
         deck_nothing_dropped(d)
         pptx_check_scope(d)
         picture_swap_look(d)
+        story_hidden(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
