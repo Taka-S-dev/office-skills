@@ -237,7 +237,24 @@ class Deck:
             pe._move(self.prs, n, int(at))
             n = int(at)
         print(f"[deck] slide {n} added (layout {lay.name!r})" + (f"; {', '.join(added)} as on the other slides" if added else ""))
+        if title:
+            self._same_title(n, str(title))
         return n
+
+    def _same_title(self, n: int, title: str) -> None:
+        """Say when another slide has this title: an added slide that repeats a topic the deck
+        already covers is the usual way a deck ends up saying a thing twice."""
+        from pptx_story import CONTINUED, norm
+        key = norm(CONTINUED.sub("", title))
+        if not key:
+            return
+        for k, sl in enumerate(self.prs.slides, start=1):
+            other = sl.shapes.title.text_frame.text if k != n and sl.shapes.title is not None else ""
+            if other and norm(CONTINUED.sub("", other)) == key and not (CONTINUED.search(title) or CONTINUED.search(other)):
+                print(f"[deck] note: slide {k} already has the title {other!r}. If it covers the same topic, change "
+                      f"that slide instead (text({k}, ...)) and delete this one; if both are meant, give them titles "
+                      "that tell them apart")
+                return
 
     def duplicate(self, slide: int, to=None) -> None:
         pe.cmd_duplicate(self.prs, SimpleNamespace(slide=slide, to=to))
@@ -1017,6 +1034,14 @@ class Deck:
             print("[deck] " + ", ".join(map(str, sheets)) + ": all slides in one picture, numbered")
             made = sheets + made
         return made
+
+    def story(self, as_data: bool = False):
+        """The deck as a story, one row per slide, and the places where it says a thing twice or
+        out of order (duplicates, numbering, agenda, terms used before they are explained), as
+        pptx_story.py prints them; as_data=True returns the dict instead of Markdown."""
+        import pptx_story as ps
+        rep = ps.story(self.prs)
+        return rep if as_data else ps.to_markdown(self.path, rep)
 
     def check(self, slides=None, render=None, engine: str = "auto", quiet: bool = False,
               consistency: bool = False):

@@ -19,10 +19,11 @@ officeskill/
 ├── office-edit/        書く。置換、セル更新、再計算、PDF の結合・分割・しおり
 │   ├── SKILL.md
 │   ├── scripts/        docx_replace（変更履歴付きも）/ pptx_replace / pptx_edit（スライドの複製・削除・移動、文字、画像、グラフ、表）/ pptx_check（はみ出し・重なり）
+│   │                   / pptx_story（言い換えた重複、まとめの後ろのスライド、番号・目次・用語の順番）
 │   │                   / deck（パワポを部品として自由に組み立てる。Python・JSON・Markdown から）
 │   │                   / xlsx_set / xlsx_rows（行・列の挿入と削除）/ recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
 │   └── references/pitfalls.md   ライブラリで壊れやすい点の一覧
-├── tests/              smoke_test.py（全スクリプトの通し確認）
+├── tests/              smoke_test.py（全スクリプトの通し確認）/ story_bench.py（pptx_story の精度の測定）
 ├── install.ps1 / install.sh
 └── LICENSE
 ```
@@ -93,6 +94,7 @@ python office-edit/scripts/pptx_edit.py 提案.pptx duplicate 3          # 3 枚
 python office-edit/scripts/pptx_edit.py 提案.pptx chart 4 --shape 4 --data 売上.csv   # グラフの数値を差し替え
 python office-edit/scripts/pptx_edit.py 提案.pptx table 2 --shape 3 --data 行.csv --keep-header   # 表の行を増減して埋める
 python office-edit/scripts/pptx_check.py 提案.pptx --render png/       # 枠からはみ出した文字、図との重なり、スライド外
+python office-edit/scripts/pptx_story.py 提案.pptx                   # 言い換えた重複、まとめの後ろのスライド、番号の飛び、目次とのずれ、説明より先に出る用語
 python office-edit/scripts/deck.py build 社内テンプレート.pptx 骨子.md --out 提案.pptx --render png/   # Markdown の骨子からテンプレートのレイアウトで作る
 python office-edit/scripts/deck.py apply 提案.pptx 手順.json --out 提案_v2.pptx   # 他資料からの取り込み・移動・書式などを一括で
 python office-edit/scripts/deck.py inspect 提案.pptx                       # 全スライドの図形・文字サイズ・問題・空き場所・テーマ色を一覧
@@ -240,6 +242,17 @@ python tests/smoke_test.py && .\install.ps1
 ```bash
 python tests/corpus_check.py D:\文書の束 --save before.json            # 変更前に記録
 python tests/corpus_check.py D:\文書の束 --save after.json --baseline before.json
+```
+
+pptx_story（重複と順番の検査）の判定を変えたら、精度を測り直す。8 本の資料に、AI の編集で起きがちな
+27 通りの崩し方（言い換えた重複、まとめの後ろへの追加、番号の重複、片側だけの改名など）を入れ、
+見つけるべきものを見つけたか、余計なものを出していないかを数える。閾値を決めるのに使った崩し方と、
+決めた後に書いた崩し方を分けて表示する（後者は初回 8/8。その後の修正の確認にも使ったので、もう初見ではない）。
+基準を下回ると終了コード 1 を返す
+（smoke_test からも呼ばれる）。
+
+```bash
+python tests/story_bench.py --verbose
 ```
 
 ## 設計上の決めごと

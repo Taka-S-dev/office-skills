@@ -618,6 +618,66 @@ def deck_paste_shapes(d: Path) -> None:
         check("PowerPoint opens a deck with shapes pasted in", "OK" in o, o)
 
 
+def deck_story(d: Path) -> None:
+    """pptx_story finds what an edit typically breaks: a slide added on a topic another slide
+    covers, ①②④ titles, an agenda out of step with the slides, a term used before the slide that
+    explains it; the summary repeating the body is not reported; add_slide says when the title is
+    taken."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_story
+    out = d / "story.pptx"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        dk = deck_mod.Deck(d / "layout.pptx", clear=True)
+        dk.add_slide(title="業務改善の提案", subtitle="集計作業の自動化")
+        dk.add_slide(title="目次", body="背景\n導入手順\n費用\n体制")
+        dk.add_slide(title="① 背景", body="手作業の集計に毎月 20 時間かかっている\nKPI の確認が月末に間に合わない")
+        dk.add_slide(title="② 費用", body="初期費用は 120 万円、月額は 5 万円を見込む\n3 年で投資を回収できる見込み")
+        dk.add_slide(title="④ 導入手順", body="現行の集計表を棚卸しして項目をそろえる\n取り込み用の様式を決めて部署に配る\n"
+                                                 "自動集計を 1 か月並行して動かし結果を照合する")
+        dk.add_slide(title="導入の進め方", body="現行の集計表を棚卸しして項目をそろえる\n取り込み用の様式を決めて部署に配る\n"
+                                                 "自動集計を 1 か月並行して動かし結果を照合する\n"
+                                                 "KPI（重要業績評価指標）を月次で確認する")
+        dk.add_slide(title="まとめ", body="初期費用は 120 万円、月額は 5 万円を見込む\n集計の手間をなくし、月末に間に合わせる")
+        dk.add_slide(title="② 費用", body="費用の内訳")
+        dk.save(out, backup=False)
+    check("deck add_slide says when another slide already has the title",
+          "slide 4 already has the title '② 費用'" in buf.getvalue(), buf.getvalue()[-400:])
+    dk.delete("8")
+    dk.save(out, backup=False)
+    rep = pptx_story.story(Presentation(out))
+    kinds = [f["kind"] for f in rep["findings"]]
+    msgs = "\n".join(f["message"] for f in rep["findings"])
+    check("pptx_story: the slide added on a covered topic is paired with the original, the summary is not",
+          any(f["kind"] == "duplicate" and f["slides"] == [5, 6] for f in rep["findings"])
+          and not any(7 in f["slides"] for f in rep["findings"] if f["kind"] == "duplicate"), msgs)
+    check("pptx_story: ①②④ titles are reported with the missing 3",
+          any(f["kind"] == "numbering" and "3 missing" in f["message"] for f in rep["findings"]), msgs)
+    check("pptx_story: the agenda's missing item and its order against the slides are reported",
+          "lists '体制'" in msgs and "lists '導入手順' (slide 5) before '費用' (slide 4)" in msgs, msgs)
+    check("pptx_story: a term used before the slide that explains it is reported",
+          "'KPI' is used on slide 3 before slide 6 explains it" in msgs, msgs)
+    check("pptx_story: nothing else is reported", sorted(kinds) == ["agenda", "agenda", "duplicate", "numbering", "term"],
+          msgs)
+    o = run(EDIT / "pptx_story.py", out, expect_ok=False)
+    check("pptx_story CLI prints the story map and the findings", "## Story" in o and "| 6 |" in o
+          and "### Duplicate (1)" in o and "Left out of the duplicate check" in o, o[-600:])
+    lines = [{"lines": ["社外秘 株式会社サンプル", f"項目 {k}"]} for k in range(6)]
+    check("pptx_story leaves out lines on most slides, command lines and status lines",
+          "社外秘株式会社サンプル" in pptx_story._boilerplate(lines)
+          and pptx_story._looks_like_code("openssl req -new -key server.key -out server.csr")
+          and not pptx_story._looks_like_code("git add で記録する変更を選ぶ")
+          and not pptx_story._defines("結合テスト: 70%", "結合テスト")
+          and not pptx_story._defines("ChatGPT: chatgpt.com/pricing", "ChatGPT")
+          and pptx_story._defines("コミット: ある時点の変更を、説明を付けて記録したもの", "コミット"), "")
+    o = run(ROOT / "tests" / "story_bench.py", expect_ok=False)
+    check("pptx_story on the benchmark decks: recall, noise and clean-deck findings within the bar",
+          o.strip().endswith("PASS"), o[-600:])
+
+
 def deck_autofit(d: Path) -> None:
     """build shrinks text that does not fit its placeholder (never below 12 pt) and says when that
     is not enough; --no-fit leaves it."""
@@ -1665,6 +1725,7 @@ def main() -> int:
         deck_charts(d)
         deck_keep_design(d)
         deck_paste_shapes(d)
+        deck_story(d)
         deck_autofit(d)
         pptx_rotation(d)
         pptx_font_learning(d)
