@@ -108,12 +108,14 @@ class Deck:
         if not self.path.exists():
             raise EditError(f"file not found: {self.path}")
         self.prs = Presentation(self.path)
+        self._footers = _footer_models(self.prs)   # read before any slide is removed
         if clear and len(self.prs.slides):
             lst = self.prs.slides._sldIdLst
             for el in list(lst):
                 lst.remove(el)
                 self.prs.part.drop_rel(el.get("{%s}id" % _NS["r"]))
-            print(f"[deck] template slides removed; layouts kept: {', '.join(l.name for l in self.prs.slide_layouts)}")
+            names = ", ".join(l.name.replace(chr(10), " ") for l in self.prs.slide_layouts)
+            print(f"[deck] template slides removed; layouts kept: {names}")
 
     # -- looking -----------------------------------------------------------------------------
 
@@ -224,12 +226,13 @@ class Deck:
                 if p.placeholder_format.idx not in used and p.placeholder_format.type not in (P.TITLE, P.CENTER_TITLE) \
                         and not (p.has_text_frame and p.text_frame.text.strip()):
                     pe.remove_shape(slide, p)
+        added = _add_footers(slide, self._footers.get("title" if layout_kind(lay) == "title_slide" else "other", {}))
         if notes:
             self.notes(n, notes)
         if at is not None:
             pe._move(self.prs, n, int(at))
             n = int(at)
-        print(f"[deck] slide {n} added (layout {lay.name!r})")
+        print(f"[deck] slide {n} added (layout {lay.name!r})" + (f"; {', '.join(added)} as on the other slides" if added else ""))
         return n
 
     def duplicate(self, slide: int, to=None) -> None:
@@ -698,6 +701,64 @@ def _sheet(pngs: list, labels: list[str], target: Path, cols: int, width: int = 
             sheet.paste(t, (x, y + lab))
     sheet.save(target)
     return target
+
+
+_FOOTER_TYPES = {"dt": "date", "ftr": "footer", "sldNum": "slide number"}
+
+
+def _footer_models(prs) -> dict:
+    """{"title"|"other": {ph type: <p:sp>}}: the date, footer and slide number placeholders the
+    deck's slides carry, from the first title slide and the first other slide that has any.
+    python-pptx's add_slide leaves them out, so a new slide would be the one without a page
+    number."""
+    out = {}
+    for slide in prs.slides:
+        kind = "title" if layout_kind(slide.slide_layout) == "title_slide" else "other"
+        if kind in out:
+            continue
+        found = {}
+        for sp in slide.shapes._spTree.iterchildren(f"{{{_NS['p']}}}sp"):
+            ph = sp.find("p:nvSpPr/p:nvPr/p:ph", _NS)
+            if ph is not None and ph.get("type") in _FOOTER_TYPES:
+                found[ph.get("type")] = copy.deepcopy(sp)
+        if found:
+            out[kind] = found
+    return out
+
+
+def _add_footers(slide, models: dict) -> list[str]:
+    """Copy the deck's date / footer / slide number into a new slide, on the new layout's own
+    placeholder of that kind. Returns what was added."""
+    if not models:
+        return []
+    tree = slide.shapes._spTree
+    have = {ph.get("type") for ph in tree.iter(f"{{{_NS['p']}}}ph")}
+    lay_idx = {}
+    for lp in slide.slide_layout.placeholders:
+        t = lp._element.find("p:nvSpPr/p:nvPr/p:ph", _NS)
+        if t is not None and t.get("type") in _FOOTER_TYPES:
+            lay_idx[t.get("type")] = t.get("idx")
+    added = []
+    next_id = max([int(e.get("id")) for e in tree.iter(f"{{{_NS['p']}}}cNvPr") if (e.get("id") or "").isdigit()] + [1])
+    for typ, sp in models.items():
+        if typ in have or typ not in lay_idx:
+            continue
+        el = copy.deepcopy(sp)
+        nv = el.find("p:nvSpPr/p:cNvPr", _NS)
+        next_id += 1
+        nv.set("id", str(next_id))
+        for ext in nv.findall("a:extLst", _NS):      # its unique creation id belongs to the original
+            nv.remove(ext)
+        ph = el.find("p:nvSpPr/p:nvPr/p:ph", _NS)
+        if lay_idx[typ] is not None:
+            ph.set("idx", lay_idx[typ])
+        sppr = el.find("p:spPr", _NS)
+        if sppr is not None:                          # its place comes from the new layout
+            for child in list(sppr):
+                sppr.remove(child)
+        tree.append(el)
+        added.append(_FOOTER_TYPES[typ])
+    return added
 
 
 def _copy_tree(part, package, done: dict):

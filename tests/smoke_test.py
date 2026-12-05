@@ -355,6 +355,46 @@ def pptx_estimate(d: Path) -> None:
               and max(ratios) <= 1.3, str(ratios))
 
 
+def deck_footers(d: Path) -> None:
+    """A slide added to a deck whose slides show a footer and page number gets them too (a
+    title slide follows the deck's title slides), also after the template's sample slides are
+    cleared."""
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[0]).shapes.title.text = "表紙"
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "本文"
+    for lp in s.slide_layout.placeholders:
+        typ = lp._element.find(".//p:ph", {"p": "http://schemas.openxmlformats.org/presentationml/2006/main"}).get("type")
+        if typ in ("ftr", "sldNum"):
+            s.shapes.clone_placeholder(lp)
+            ph = s.shapes[-1]
+            if typ == "ftr":
+                ph.text_frame.text = "社外秘"
+            else:
+                p = ph.text_frame.paragraphs[0]._p
+                p.append(p.makeelement("{http://schemas.openxmlformats.org/drawingml/2006/main}fld",
+                                       {"id": "{7CD4818E-01C3-4B39-BE88-B4D765653016}", "type": "slidenum"}))
+    src = d / "footers.pptx"
+    prs.save(src)
+
+    def kinds(slide):
+        return sorted(ph.get("type") for ph in slide._element.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}ph")
+                      if ph.get("type") in ("ftr", "sldNum", "dt"))
+    dk = deck_mod.Deck(src)
+    n = dk.add_slide(title="追加", body="本文")
+    t = dk.add_slide(title="二つ目の表紙", subtitle="副題")
+    ftr = [sh for sh in dk.slide(n).placeholders if sh.placeholder_format.type is not None and "FOOTER" in str(sh.placeholder_format.type)]
+    fresh = deck_mod.Deck(src, clear=True)
+    m = fresh.add_slide(title="作り直し", body="本文")
+    check("deck add_slide: a new slide gets the footer and page number the deck's slides show; a title slide does not",
+          kinds(dk.slide(n)) == ["ftr", "sldNum"] and ftr and ftr[0].text_frame.text == "社外秘"
+          and kinds(dk.slide(t)) == [] and kinds(fresh.slide(m)) == ["ftr", "sldNum"],
+          f"{kinds(dk.slide(n))} {kinds(dk.slide(t))} {kinds(fresh.slide(m))}")
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1219,6 +1259,7 @@ def main() -> int:
         pptx_animations(d)
         pptx_replace_more(d)
         pptx_estimate(d)
+        deck_footers(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")
