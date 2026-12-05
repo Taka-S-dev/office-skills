@@ -22,16 +22,18 @@ def replace_in_runs(runs: list, old: str, new: str, regex: bool = False) -> int:
         return 0
     pattern = re.compile(old if regex else re.escape(old))
     count = 0
+    resume = 0   # search resumes after the last replacement, so "東京=東京都" does not loop forever
     while True:
         texts = [r.text or "" for r in runs]
         full = "".join(texts)
-        m = pattern.search(full)
+        m = pattern.search(full, resume)
         if not m:
             return count
         start, end = m.start(), m.end()
         if start == end:  # zero-width match guard
             return count
         replacement = m.expand(new) if regex else new
+        resume = start + len(replacement)
 
         # map char offsets to run indices
         pos = 0
@@ -54,7 +56,8 @@ def replace_in_runs(runs: list, old: str, new: str, regex: bool = False) -> int:
         else:
             runs[first].text = texts[first][:first_off] + replacement
             for i in range(first + 1, last):
-                runs[i].text = ""
+                if texts[i]:   # a run with no text may hold a picture or a field; leave it
+                    runs[i].text = ""
             runs[last].text = texts[last][last_off:]
         count += 1
 
