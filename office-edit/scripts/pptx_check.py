@@ -95,6 +95,7 @@ class Item:
     group: int = 0            # id of the group it belongs to, 0 when none
     frame: bool = True        # the box itself is drawn (a fill or an outline), not only its text
     rot: float = 0.0          # degrees clockwise; boxes above are before rotation
+    lines: list = field(default_factory=list)   # each laid-out line's text, as PowerPoint broke them
 
     @property
     def extent(self) -> Box:
@@ -137,6 +138,12 @@ class Report:
     unchecked: list[str] = field(default_factory=list)  # shapes whose text the check cannot see
     renders: list[str] = field(default_factory=list)
     advice: list[str] = field(default_factory=list)     # --consistency: what differs between slides
+    look: dict[int, list[str]] = field(default_factory=dict)   # not wrong, but worth a look: breaks, shadows
+
+    def __repr__(self) -> str:
+        n = sum(len(v) for v in self.problems.values())
+        return (f"<pptx_check report: {n} problem(s) on {len(self.problems)} slide(s), "
+                f"{sum(len(v) for v in self.look.values())} to look at, sizes {self.engine}>")
 
 
 def section_problems(prs) -> list[str]:
@@ -288,6 +295,9 @@ try {
       $o.tl = $r.BoundLeft; $o.tt = $r.BoundTop; $o.tw = $r.BoundWidth; $o.th = $r.BoundHeight
       $o.mt = $tf.MarginTop; $o.mb = $tf.MarginBottom; $o.ml = $tf.MarginLeft; $o.mr = $tf.MarginRight
       $o.auto = $tf.AutoSize; $o.wrap = $tf.WordWrap
+      $n = $r.Lines().Count
+      $o.lines = @(for ($i = 1; $i -le $n; $i++) {
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($r.Lines($i, 1).Text)) })
     }
     'J ' + ($o | ConvertTo-Json -Compress)
     if ($sh.Type -eq 6) { foreach ($c in $sh.GroupItems) { Emit $n $c } }
@@ -361,6 +371,8 @@ def apply_measured(items: list[Item], m: dict) -> None:
             it.need_w, it.room_w = tw, it.box.w      # a line past the insets is still inside the shape
             it.wrap = int(d.get("wrap", -1) or 0) != 0
             it.autosize = {1: "shape", 2: "shrink"}.get(int(d.get("auto") or 0), "")
+            import base64
+            it.lines = [base64.b64decode(x).decode("utf-8", "replace") for x in (d.get("lines") or [])]
 
 
 # -- measuring the text: estimate --------------------------------------------------------------
@@ -1023,6 +1035,80 @@ def judge(items: list[Item], width: float, height: float, rep: Report) -> None:
             rep.on_top[n] = tops
 
 
+# -- worth a look: line breaks a reader trips on, shadows nobody asked for ---------------------------
+
+_NO_LINE_START = set("、。，．・：；？！ー）」』】〕〉》］｝ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ%）,.:;?!)]}")
+
+
+def _kana(c: str) -> bool:
+    return "\u30a0" <= c <= "\u30ff" or c == "ー"
+
+
+def line_breaks(it: Item) -> list[str]:
+    """Breaks PowerPoint made that a reader stumbles on, from the lines it laid out: a line that
+    starts with a mark that may not start one (、 。 ）), a katakana or Latin word cut in two, and
+    a paragraph whose last line holds one or two characters. Breaks that only read badly (between
+    a word and its particle) need a person; this finds the mechanical ones."""
+    out = []
+    paras, cur = [], []
+    for line in it.lines:
+        cur.append(line.rstrip("\r\n\v"))
+        if line.endswith(("\r", "\n")):
+            paras.append(cur)
+            cur = []
+    if cur:
+        paras.append(cur)
+    for para in paras:
+        para = [x for x in para if x.strip()]
+        for a, b in zip(para, para[1:]):
+            a_end, b_start = a.rstrip()[-1:], b.lstrip()[:1]
+            if not a_end or not b_start:
+                continue
+            if b_start in _NO_LINE_START:
+                out.append(f"a line starts with {b_start!r}: ...{a[-8:]} / {b[:8]}...")
+            elif _kana(a_end) and _kana(b_start) and not a.endswith(" "):
+                out.append(f"a katakana word is cut at the line end: ...{a[-6:]} / {b[:6]}...")
+            elif a_end.isascii() and a_end.isalnum() and b_start.isascii() and b_start.isalnum() and not a.endswith(" "):
+                out.append(f"a word is cut at the line end: ...{a[-8:]} / {b[:8]}...")
+        if len(para) > 1 and 0 < len(para[-1].strip()) <= 2:
+            out.append(f"the last line holds only {para[-1].strip()!r}: ...{para[-2][-8:]} / {para[-1].strip()}")
+    return [f"Line break in {it.label()}: {x}; break the line yourself where the meaning breaks, or reword"
+            for x in out]
+
+
+def _theme_shadow_styles(slide) -> set[int]:
+    """Which of the theme's effect styles (1-based, as p:style/a:effectRef idx names them) draw a shadow."""
+    from lxml import etree
+    try:
+        master = slide.slide_layout.slide_master
+        theme = next(r.target_part for r in master.part.rels.values() if r.reltype.endswith("/theme"))
+        root = etree.fromstring(theme.blob, etree.XMLParser(resolve_entities=False, no_network=True))
+    except Exception:
+        return set()
+    styles = root.findall(".//a:effectStyleLst/a:effectStyle", _NS)
+    return {k for k, st in enumerate(styles, start=1)
+            if st.find(".//a:outerShdw", _NS) is not None or st.find(".//a:prstShdw", _NS) is not None}
+
+
+def shadows(slide, n: int) -> list[str]:
+    """Shapes drawn with a shadow: their own, or the theme's through p:style (python-pptx gives
+    every shape it draws the theme's style, shadow included). Often not meant."""
+    themed = _theme_shadow_styles(slide)
+    out = []
+    for sh in slide.shapes:
+        el = sh._element
+        own = el.find("p:spPr/a:effectLst", _NS)
+        if own is not None:
+            if own.find("a:outerShdw", _NS) is not None or own.find("a:prstShdw", _NS) is not None:
+                out.append(f"Shadow on \"{sh.name}\" (id {sh.shape_id}): set on the shape")
+            continue                      # an effect list of its own, even empty, replaces the theme's
+        ref = el.find("p:style/a:effectRef", _NS)
+        if ref is not None and int(ref.get("idx", "0")) in themed:
+            out.append(f"Shadow on \"{sh.name}\" (id {sh.shape_id}): from the theme's style; deck.py add_shape "
+                       "draws without it, or remove the shape's p:style")
+    return out
+
+
 # -- running -----------------------------------------------------------------------------------
 
 def check(src: Path, slides: set[int] | None = None, engine: str = "auto", render: Path | None = None) -> Report:
@@ -1061,6 +1147,19 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
         if render:
             rep.notes.append("--render needs PowerPoint; no pictures were made")
     judge(items, rep.width, rep.height, rep)
+    for n, slide in enumerate(prs.slides, start=1):
+        if slides is None or n in slides:
+            found = shadows(slide, n)
+            if found:
+                rep.look.setdefault(n, []).extend(found)
+    if measured:
+        for it in items:
+            if it.kind == "text" and it.lines:
+                found = line_breaks(it)
+                if found:
+                    rep.look.setdefault(it.slide, []).extend(found)
+    else:
+        rep.notes.append("line breaks are checked only with PowerPoint, which lays the lines out")
     for it in items:
         if it.kind == "graphic":
             rep.unchecked.append(f"slide {it.slide}: {it.label()} (SmartArt or an embedded object: its text is not measured)")
@@ -1198,10 +1297,11 @@ def to_markdown(src: Path, rep: Report) -> str:
            f"{rep.slides} slide(s), {rep.width:.0f} x {rep.height:.0f} pt, {how}.", "",
            f"**Status: {'OK' if not n_prob else f'{n_prob} problem(s) on {len(rep.problems)} slide(s)'}** ({scope})", ""]
     out += [f"- note: {x}" for x in rep.notes] + ([""] if rep.notes else [])
-    for n in sorted(set(rep.problems) | set(rep.on_top)):
+    for n in sorted(set(rep.problems) | set(rep.on_top) | set(rep.look)):
         out.append("## The deck" if n == 0 else f"## Slide {n}")
         out += [f"- {x}" for x in rep.problems.get(n, [])]
         out += [f"- Placed on top (check it is meant): {x}" for x in rep.on_top.get(n, [])]
+        out += [f"- To look at: {x}" for x in rep.look.get(n, [])]
         out.append("")
     if rep.advice:
         out += ["## Consistency (advice: differences between slides that may or may not be meant)", ""]
@@ -1234,7 +1334,7 @@ def main(argv=None) -> int:
         rep.advice = consistency(Presentation(a.file), only)
     if a.json:
         print(json.dumps({"file": str(a.file), "engine": rep.engine, "slides": rep.slides,
-                          "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes, "unchecked": rep.unchecked,
+                          "problems": rep.problems, "on_top": rep.on_top, "look": rep.look, "notes": rep.notes, "unchecked": rep.unchecked,
                           "renders": rep.renders, "consistency": rep.advice}, ensure_ascii=False, indent=1))
     else:
         print(to_markdown(a.file, rep))

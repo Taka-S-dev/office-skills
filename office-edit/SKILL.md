@@ -125,7 +125,11 @@ rather than guessing.
      installed and remembered; elsewhere it is estimated a little wide. Table cells are estimated
      the same way, and a line in a box set not to wrap is checked for running out sideways. The
      status line says whether sizes were measured or estimated and lists what it could not check
-     (SmartArt, a chart's labels): an OK covers only what it checked. Look at the `--render` picture of every slide you changed and of every
+     (SmartArt, a chart's labels): an OK covers only what it checked. "To look at" lines are not
+     problems but often worth fixing: a shadow from the theme's style, and (with PowerPoint) a
+     line break inside a katakana or English word, before 、 or 。, or one leaving a character
+     or two alone on the last line. Breaks that only read badly (between a word and its particle)
+     it cannot judge: look at the pictures, and break titles where the meaning breaks. Look at the `--render` picture of every slide you changed and of every
      "placed on top" item before saying the deck is done,
    - nothing you did not touch disappeared (charts, images, macros).
    Then tell the user what changed, cell by cell or pattern by pattern, and what you verified.

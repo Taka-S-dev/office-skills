@@ -89,6 +89,18 @@ def have_powerpoint() -> bool:
         capture_output=True, text=True).stdout.strip() == "y"
 
 
+def problems_only(report: str) -> str:
+    """A pptx_check report without its "To look at" lines, and without the slide headings they
+    leave empty: for checks written before those lines existed."""
+    head, *blocks = report.split("\n## ")
+    out = [head]
+    for block in blocks:
+        lines = [x for x in block.splitlines() if not x.startswith("- To look at:")]
+        if any(x.startswith("- ") for x in lines[1:]):
+            out.append("\n".join(lines))
+    return "\n## ".join(out)
+
+
 def have_excel() -> bool:
     return os.name == "nt" and subprocess.run(
         ["powershell", "-NoProfile", "-Command", "try{$a=New-Object -ComObject Excel.Application; $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers(); 'y'}catch{'n'}"],
@@ -789,6 +801,7 @@ def pptx_rotation(d: Path) -> None:
         bar.rotation = rot
     prs.save(d / "rotated.pptx")
     o = run(EDIT / "pptx_check.py", d / "rotated.pptx", "--engine", "estimate", expect_ok=False)
+    o = problems_only(o)
     s1 = o.split("## Slide 1")[1].split("## Slide")[0] if "## Slide 1" in o else ""
     check("pptx_check: a turned shape is judged by where it is drawn", "## Slide 2" in o and "帯" in o.split("## Slide 2")[1]
           and "帯" not in s1, o)
@@ -1803,6 +1816,39 @@ def diff_formats(d: Path) -> None:
 
 
 
+
+def pptx_check_look(d: Path) -> None:
+    """Things the layout check passes but a reader notices: a shadow from the theme's style
+    (python-pptx draws every shape with it), and breaks PowerPoint made inside a katakana word,
+    before a 、 or leaving one character alone on the last line."""
+    from pptx import Presentation
+    from pptx.util import Cm, Pt
+    from pptx.enum.shapes import MSO_SHAPE
+    sys.path.insert(0, str(EDIT))
+    import pptx_check as pc
+    it = pc.Item(1, 2, "T", "text", pc.Box(0, 0, 100, 100))
+    it.lines = ["TCPのハンドシェ", "イクを行い", "、そのあと送り", "ます\r", "次の段落は一行\r"]
+    found = pc.line_breaks(it)
+    check("pptx_check: a katakana word cut at the line end, a line starting with 、 and a short last line are listed",
+          len(found) == 3 and "katakana" in found[0] and "'、'" in found[1] and "'ます'" in found[2], str(found))
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    s.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(2), Cm(2), Cm(4), Cm(2))
+    tb = s.shapes.add_textbox(Cm(2), Cm(6), Cm(6), Cm(4))
+    tb.text_frame.word_wrap = True
+    tb.text_frame.text = "TCPのハンドシェイクは三回のやりとりで接続を確立します"
+    tb.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+    p.save(d / "look.pptx")
+    o = run(EDIT / "pptx_check.py", d / "look.pptx", "--engine", "estimate", expect_ok=False)
+    check("pptx_check lists a shadow from the theme's style to look at, without counting it as a problem",
+          "To look at: Shadow on \"Rectangle 1\"" in o and "**Status: OK**" in o
+          and "line breaks are checked only with PowerPoint" in o, o)
+    if have_powerpoint():
+        o = run(EDIT / "pptx_check.py", d / "look.pptx", expect_ok=False)
+        check("pptx_check with PowerPoint finds a katakana word PowerPoint broke across two lines",
+              "katakana word is cut" in o, o)
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -1993,6 +2039,7 @@ def pptx_layout(d: Path) -> None:
     engines = ["estimate"] + (["office"] if have_powerpoint() else [])
     for engine in engines:
         o = run(chk, deck, "--engine", engine, expect_ok=False)
+        o = problems_only(o)
         s1, s2, s3 = (o.split(f"## Slide {n}")[1].split("## Slide")[0] if f"## Slide {n}" in o else "" for n in (1, 2, 3))
         check(f"pptx_check ({engine}): text spilling out of its box onto a picture",
               'Text does not fit: "Body"' in s1 and 'runs over "Chart"' in s1, o)
@@ -2772,6 +2819,7 @@ def main() -> int:
         groups_turned(d)
         deck_saved_twice(d)
         diff_formats(d)
+        pptx_check_look(d)
         if os.name == "nt":
             office_left_hidden(d)
         deck_combined_edits(d)
