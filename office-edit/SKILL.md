@@ -69,7 +69,7 @@ rather than guessing.
    | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
-   | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
+   | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up, pictures without alt text | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Insert or delete rows / columns in Excel, formulas and tables following (行を追加して); then fill them with xlsx_set | `python <skill>/scripts/xlsx_rows.py book.xlsx insert "売上!6" --count 2 --dry-run`, then without `--dry-run` (add `--extend` when the new rows belong to the list above a total) |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
@@ -192,7 +192,7 @@ Pick the way in that fits:
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
-| `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
+| `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape, alt=...)` | proportions kept; `alt` is what a screen reader says (代替テキスト; in an outline, the text in `![...]`) |
 | `sections([(name, first slide), ...])` | PowerPoint's sections in the slide list (an outline makes one at each `#` heading); `sections()` reads them |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |

@@ -678,17 +678,25 @@ def deck_comments(d: Path) -> None:
               and re.search(r"2 検証者 14[12]", r.stdout) and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
 
 
-def deck_sections(d: Path) -> None:
-    """build makes a PowerPoint section at each "#" heading; sections() reads them back."""
+def deck_sections_alt(d: Path) -> None:
+    """build makes a PowerPoint section at each "#" heading and takes a picture's alt text from
+    ![...]; --consistency lists pictures whose alt text is missing or only a file name."""
     sys.path.insert(0, str(EDIT))
     import deck as deck_mod
     import io, contextlib
-    (d / "sections.md").write_text("# 計画\n副題\n\n## 背景\n- 要点\n\n# 第2部\n\n## 施策\n- 案\n", encoding="utf-8")
+    from pptx import Presentation
+    (d / "sections.md").write_text("# 計画\n副題\n\n## 背景\n- 要点\n![売上の棒グラフ](red.png)\n\n# 第2部\n\n## 施策\n- 案\n![](blue.png)\n",
+                                   encoding="utf-8")
     out = d / "sections.pptx"
     with contextlib.redirect_stdout(io.StringIO()):
         deck_mod.build(d / "sample.pptx", d / "sections.md", out)
         secs = deck_mod.Deck(out).sections()
-    check("deck build: a PowerPoint section at each # heading", secs == [("計画", 1), ("第2部", 3)], str(secs))
+    alts = [sh._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr").get("descr")
+            for s in Presentation(out).slides for sh in s.shapes if sh.shape_type == 13]
+    o = run(EDIT / "pptx_check.py", out, "--engine", "estimate", "--consistency", expect_ok=False)
+    check("deck build: sections at each # heading, alt text from ![...]; a picture named only by its file is listed",
+          secs == [("計画", 1), ("第2部", 3)] and alts[0] == "売上の棒グラフ"
+          and "Pictures without alt text" in o and "slide 4" in o.split("Pictures without alt text")[1], str(secs) + str(alts) + o)
     if have_powerpoint():
         ps = ("$pp=New-Object -ComObject PowerPoint.Application; try { $p=$pp.Presentations.Open($env:DECK,-1,0,0);"
               " $sp=$p.SectionProperties; \"sections=$($sp.Count) second=$($sp.FirstSlide(2))\"; $p.Close() } catch { 'OPEN FAILED' };"
@@ -1578,7 +1586,7 @@ def main() -> int:
         pptx_font_learning(d)
         pptx_consistency(d)
         deck_comments(d)
-        deck_sections(d)
+        deck_sections_alt(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

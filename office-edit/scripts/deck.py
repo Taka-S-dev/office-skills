@@ -162,7 +162,7 @@ class Deck:
 
     # -- slides ------------------------------------------------------------------------------
 
-    def add_slide(self, title=None, body=None, layout="auto", at=None, subtitle=None, picture=None,
+    def add_slide(self, title=None, body=None, layout="auto", at=None, subtitle=None, picture=None, alt=None,
                   table=None, notes=None, keep_empty: bool = False, chart=None, chart_type: str = "column") -> int:
         """A new slide in one of the deck's layouts, filled. body: lines, two spaces of indent
         per bullet level. picture: beside the text, or filling the content area alone. table:
@@ -220,7 +220,7 @@ class Deck:
             return (_cm(1.5), top, self.prs.slide_width - _cm(3), self.prs.slide_height - top - _cm(1.5))
 
         if picture:
-            self.picture(n, picture, box=[v / EMU_CM for v in take_area(False)])
+            self.picture(n, picture, box=[v / EMU_CM for v in take_area(False)], alt=alt)
         if table:
             self.add_table(n, table, box=[v / EMU_CM for v in take_area(True)])
         if chart:
@@ -369,14 +369,21 @@ class Deck:
         formatting unless markup=False."""
         self._fill(slide, self.shape(slide, shape), _text(text), markup)
 
-    def picture(self, slide: int, image, into=None, box=None, replace=None) -> None:
+    def picture(self, slide: int, image, into=None, box=None, replace=None, alt=None) -> None:
         """Place a picture inside a shape's box (an empty placeholder makes room), inside a box
-        [left, top, width, height] in cm, or in place of a picture; proportions kept."""
+        [left, top, width, height] in cm, or in place of a picture; proportions kept. alt: the
+        text a screen reader speaks for it (代替テキスト)."""
         if box == "free":
             box = self.free_area(slide)
+        sl = self.slide(slide)
+        before = {sh.shape_id for sh in sl.shapes}
         pe.cmd_picture(self.prs, SimpleNamespace(slide=slide, image=str(image), into=None if into is None else str(into),
                                                  box=",".join(map(str, box)) if box else None,
                                                  replace=None if replace is None else str(replace)))
+        if alt:
+            new = [sh for sh in sl.shapes if sh.shape_id not in before]
+            for sh in new:
+                sh._element.find(".//p:cNvPr", _NS).set("descr", str(alt))
 
     def table(self, slide: int, shape, rows, keep_header: bool = False) -> None:
         """Fill an existing table, adding or removing rows at the bottom."""
@@ -1181,7 +1188,7 @@ def parse_outline(md: str, base: Path) -> list[dict]:
         line = raw.rstrip()
         m = re.match(r"^(#{1,2})\s+(.*)$", line)
         if m:
-            cur = {"title": m[2].strip(), "level": len(m[1]), "body": [], "picture": None, "table": [],
+            cur = {"title": m[2].strip(), "level": len(m[1]), "body": [], "picture": None, "alt": None, "table": [],
                    "notes": [], "layout": None, "chart": None}
             slides.append(cur)
             continue
@@ -1195,10 +1202,11 @@ def parse_outline(md: str, base: Path) -> list[dict]:
         if lm:
             cur["layout"] = lm[1]
             continue
-        im = re.match(r"^!\[[^\]]*\]\(([^)]+)\)$", line.strip())
+        im = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", line.strip())
         if im:
-            p = Path(im[1])
+            p = Path(im[2])
             cur["picture"] = str(p if p.is_absolute() else base / p)
+            cur["alt"] = im[1].strip() or None
             continue
         if line.strip().startswith("|"):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -1230,7 +1238,8 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
             d.add_slide(title=s["title"], subtitle=body, layout=layout, notes="\n".join(s["notes"]) or None)
         else:
             chart = s["table"] if s["chart"] and s["table"] else None
-            d.add_slide(title=s["title"], body=body, picture=s["picture"], table=None if chart else (s["table"] or None),
+            d.add_slide(title=s["title"], body=body, picture=s["picture"], alt=s["alt"],
+                        table=None if chart else (s["table"] or None),
                         chart=chart, chart_type=s["chart"] or "column",
                         layout=s["layout"] or "auto", notes="\n".join(s["notes"]) or None)
     if len(plan) > 1 and plan[0][1] == 1:

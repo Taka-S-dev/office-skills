@@ -1035,6 +1035,20 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
         shown = sorted(colours.items(), key=lambda kv: -len(kv[1]))[:6]
         out.append("Text colours outside the theme palette: "
                    + "; ".join(f"#{c} on slide(s) {_pages(v)}" for c, v in shown))
+    no_alt = defaultdict(list)
+    for n, slide in enumerate(prs.slides, start=1):
+        if slides and n not in slides:
+            continue
+        for sh in slide.shapes:
+            if sh._element.tag == f"{{{_NS['p']}}}pic":
+                nv = sh._element.find(".//p:cNvPr", _NS)
+                alt = (nv.get("descr") or nv.get("title") or "").strip()
+                # python-pptx fills in the file name, which tells a listener nothing
+                if not alt or re.fullmatch(r"[\w\-. ]+\.(png|jpe?g|gif|bmp|emf|wmf|tiff?|svg)", alt, re.I):
+                    no_alt[n].append(sh.name)
+    if no_alt:
+        out.append("Pictures without alt text (what a screen reader says for them): "
+                   + "; ".join(f"slide {n}: {', '.join(repr(x) for x in v)}" for n, v in sorted(no_alt.items())))
     for n, slide in enumerate(prs.slides, start=1):
         if slides and n not in slides:
             continue
