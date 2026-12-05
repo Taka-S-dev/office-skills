@@ -639,7 +639,9 @@ def terms(slides: list[dict]) -> list[dict]:
     order = list(dict.fromkeys(s["part"] for s in slides))
     for term in sorted(candidates):
         rx = re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
-        defined = next(((s, x) for s in content for x in s["lines"] + [s["title"]] if _defines(x, term)), None)
+        # a command or its output ("Peer certificate: CN=localhost") gives values, it does not explain
+        defined = next(((s, x) for s in content for x in s["lines"] + [s["title"]]
+                        if x not in s.get("code", ()) and _defines(x, term)), None)
         if not defined:
             continue
         used = next((s for s in content if s["n"] < defined[0]["n"]

@@ -673,6 +673,12 @@ def deck_story(d: Path) -> None:
           and not pptx_story._defines("結合テスト: 70%", "結合テスト")
           and not pptx_story._defines("Acme: acme.example.com/pricing", "Acme")
           and pptx_story._defines("コミット: ある時点の変更を、説明を付けて記録したもの", "コミット"), "")
+    out_line = "Peer certificate: CN=localhost"
+    shown = [{"n": k, "kind": "content", "part": "", "title": f"slide {k}", "top": [],
+              "lines": ["subject=CN=localhost"] if k == 1 else ["x", "y"] if k < 4 else [out_line],
+              "code": ["subject=CN=localhost"] if k == 1 else [out_line] if k == 4 else []} for k in range(1, 5)]
+    check("pptx_story does not take a command's output (CN=localhost) for a term being explained",
+          not pptx_story.terms(shown), str(pptx_story.terms(shown)))
     o = run(ROOT / "tests" / "story_bench.py", expect_ok=False)
     check("pptx_story on the benchmark decks: recall, noise and clean-deck findings within the bar",
           o.strip().endswith("PASS"), o[-600:])
