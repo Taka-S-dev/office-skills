@@ -214,6 +214,14 @@ def find_soffice() -> str | None:
     return None
 
 
+# Without this the hidden Office stays running for minutes after the export, until COM notices
+# that this PowerShell has gone.
+_RELEASE = """
+  foreach ($o in @($doc, $app)) { if ($null -ne $o) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) } }
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+"""
+
+
 def cmd_topdf(a):
     src = a.file.resolve()
     out = (a.out or src.with_suffix(".pdf")).resolve()
@@ -224,11 +232,11 @@ def cmd_topdf(a):
         ".docx": """$app = New-Object -ComObject Word.Application
 try { $app.Visible = $false; $app.DisplayAlerts = 0; $app.AutomationSecurity = 3
   $doc = $app.Documents.Open($env:OFFICE_SRC, $false, $true)
-  $doc.ExportAsFixedFormat($env:OFFICE_OUT, 17); $doc.Close(0) } finally { $app.Quit() }""",
+  $doc.ExportAsFixedFormat($env:OFFICE_OUT, 17); $doc.Close(0) } finally { $app.Quit()""" + _RELEASE + """}""",
         ".pptx": """$app = New-Object -ComObject PowerPoint.Application
 try { $app.AutomationSecurity = 3
   $doc = $app.Presentations.Open($env:OFFICE_SRC, $true, $false, $false)
-  $doc.SaveAs($env:OFFICE_OUT, 32); $doc.Close() } finally { $app.Quit() }""",
+  $doc.SaveAs($env:OFFICE_OUT, 32); $doc.Close() } finally { $app.Quit()""" + _RELEASE + """}""",
         ".xlsx": """$app = New-Object -ComObject Excel.Application
 try { $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurity = 3
   $doc = $app.Workbooks.Open($env:OFFICE_SRC, 0, $true)
@@ -245,7 +253,7 @@ try { $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurit
       } catch { }
     }
   }
-  $doc.ExportAsFixedFormat(0, $env:OFFICE_OUT); $doc.Close($false) } finally { $app.Quit() }""",
+  $doc.ExportAsFixedFormat(0, $env:OFFICE_OUT); $doc.Close($false) } finally { $app.Quit()""" + _RELEASE + """}""",
     }
     scripts[".doc"] = scripts[".docm"] = scripts[".docx"]
     scripts[".ppt"] = scripts[".pptm"] = scripts[".pptx"]

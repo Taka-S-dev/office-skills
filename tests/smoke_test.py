@@ -70,13 +70,13 @@ def skill_frontmatter() -> None:
 
 def have_powerpoint() -> bool:
     return os.name == "nt" and subprocess.run(
-        ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject PowerPoint.Application).Quit();'y'}catch{'n'}"],
+        ["powershell", "-NoProfile", "-Command", "try{$a=New-Object -ComObject PowerPoint.Application; $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers(); 'y'}catch{'n'}"],
         capture_output=True, text=True).stdout.strip() == "y"
 
 
 def have_excel() -> bool:
     return os.name == "nt" and subprocess.run(
-        ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject Excel.Application).Quit();'y'}catch{'n'}"],
+        ["powershell", "-NoProfile", "-Command", "try{$a=New-Object -ComObject Excel.Application; $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers(); 'y'}catch{'n'}"],
         capture_output=True, text=True).stdout.strip() == "y"
 
 
@@ -87,7 +87,7 @@ def excel_reads(path: Path, cells: list[str]) -> str:
           "$x.DisplayAlerts=$false; try { $wb=$x.Workbooks.Open($env:BOOK,0,$true) } catch { 'OPEN FAILED'; $x.Quit(); exit };"
           "$ws=$wb.Worksheets.Item(1); foreach ($a in $env:CELLS.Split(',')) { $c=$ws.Range($a); \"$a $($c.Formula) = $($c.Value2)\" };"
           "\"tables=$($ws.ListObjects.Count) header=$($ws.ListObjects.Item(1).HeaderRowRange.Cells.Item(1,3).Value2)\";"
-          "$wb.Close($false); $x.Quit()")
+          "$wb.Close($false); $x.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($x); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
     r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", env={**os.environ, "BOOK": str(path), "CELLS": ",".join(cells)})
     return (r.stdout or "") + (r.stderr or "")
@@ -190,11 +190,11 @@ def docx_edits(d: Path) -> None:
     o = run(rep, d / "review.docx", "--replace", "変更前=変更後", "--dry-run")
     check("docx_replace: a document that already has tracked changes is pointed out", "--track" in o, o)
     if os.name == "nt" and subprocess.run(
-            ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject Word.Application).Quit();'y'}catch{'n'}"],
+            ["powershell", "-NoProfile", "-Command", "try{$a=New-Object -ComObject Word.Application; $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers(); 'y'}catch{'n'}"],
             capture_output=True, text=True).stdout.strip() == "y":
         ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $w=New-Object -ComObject Word.Application; $w.DisplayAlerts=0;"
               "try { $x=$w.Documents.Open($env:DOC,$false,$true) } catch { 'OPEN FAILED'; $w.Quit(); exit };"
-              "\"revisions=$($x.Revisions.Count)\"; $x.Close($false); $w.Quit()")
+              "\"revisions=$($x.Revisions.Count)\"; $x.Close($false); $w.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($w); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", env={**os.environ, "DOC": str(tr)})
         check("docx_replace --track: Word opens the file and lists the revisions", "revisions=4" in r.stdout, r.stdout + r.stderr)
@@ -223,7 +223,7 @@ def pptx_data(d: Path) -> None:
               "foreach ($f in $env:DECKS.Split('|')) { try { $p=$pp.Presentations.Open($f,-1,0,0) } catch { 'OPEN FAILED'; continue };"
               "foreach ($s in $p.Slides) { foreach ($sh in $s.Shapes) {"
               "if ($sh.HasChart) { \"series=$($sh.Chart.SeriesCollection().Count) points=$($sh.Chart.SeriesCollection(1).Points().Count)\" }"
-              "if ($sh.HasTable) { \"rows=$($sh.Table.Rows.Count)\" } } }; $p.Close() }; $pp.Quit()")
+              "if ($sh.HasTable) { \"rows=$($sh.Table.Rows.Count)\" } } }; $p.Close() }; $pp.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($pp); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env={**os.environ, "DECKS": f"{out}|{d / 'table.pptx'}"})
         check("pptx_edit chart / table: PowerPoint opens both decks and sees the new data",
@@ -338,7 +338,7 @@ def deck_api(d: Path) -> None:
     check("deck apply names the step and the allowed ops when a step is wrong", "step 1: unknown op 'explode'" in o, o)
     if have_powerpoint():
         ps = ("$pp=New-Object -ComObject PowerPoint.Application; foreach ($f in $env:DECKS.Split('|')) {"
-              "try { $p=$pp.Presentations.Open($f,-1,0,0); \"slides=$($p.Slides.Count)\"; $p.Close() } catch { 'OPEN FAILED' } }; $pp.Quit()")
+              "try { $p=$pp.Presentations.Open($f,-1,0,0); \"slides=$($p.Slides.Count)\"; $p.Close() } catch { 'OPEN FAILED' } }; $pp.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($pp); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", env={**os.environ, "DECKS": f"{built}|{out}"})
         check("deck: PowerPoint opens the built and the edited deck", "slides=5" in r.stdout and "slides=7" in r.stdout
@@ -410,7 +410,7 @@ def pptx_layout(d: Path) -> None:
         import _office
         out, _ = _office.run("$ErrorActionPreference = 'Stop'\n$app = New-Object -ComObject PowerPoint.Application\n"
                              "try { $p = $app.Presentations.Open($env:SRC, $true, $false, $false); 'SLIDES ' + $p.Slides.Count;"
-                             " $p.Close() } finally { $app.Quit() }", "POWERPNT", {"SRC": str(work)}, 120)
+                             " $p.Close() } finally { $app.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app); [GC]::Collect(); [GC]::WaitForPendingFinalizers() }", "POWERPNT", {"SRC": str(work)}, 120)
         check("PowerPoint opens the edited deck", "SLIDES 4" in out, out)
 
 
@@ -1065,7 +1065,7 @@ def main() -> int:
             office_com.run_script(
                 "$a = New-Object -ComObject Word.Application; try { $a.DisplayAlerts = 0; "
                 "$x = $a.Documents.Open($env:OFFICE_SRC, $false, $true); $x.SaveAs2($env:OFFICE_OUT, 0); $x.Close(0) } "
-                "finally { $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a) }",
+                "finally { $a.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($a); [GC]::Collect(); [GC]::WaitForPendingFinalizers() }",
                 "WINWORD", {"OFFICE_SRC": str(d / "sample.docx"), "OFFICE_OUT": str(legacy)}, limit=120)
             if legacy.exists():
                 o = run(READ, legacy)

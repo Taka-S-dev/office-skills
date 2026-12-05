@@ -257,6 +257,8 @@ try {
   if ($p) { $p.Close() }
   $app.Quit()
   [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app)
+  # every slide and shape handed out holds PowerPoint open until collected
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 }
 """
 
