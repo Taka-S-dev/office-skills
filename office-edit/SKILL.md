@@ -159,7 +159,9 @@ Pick the way in that fits:
 - **An outline of new slides** (「この内容でスライドを作って」): write Markdown and build it in
   the user's template. `# 題` is the title slide (later `#` are section slides), `## 題` a slide,
   `- ` bullets (two spaces per level), `1. ` numbered items, `**太字**`, `*斜体*`,
-  `[文字](https://...)` links, `![](fig.png)` a picture beside the text, `| a | b |` a table,
+  `[文字](https://...)` links, `![](fig.png)` a picture beside the text, `| a | b |` a table
+  (`<!-- chart: column -->` on the line before turns it into a chart: column, bar, stacked,
+  stacked_bar, line, pie, doughnut, area),
   `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout. The same markup works in
   `add_slide(body=...)` and `text(...)` (pass `markup=False` for text that must keep its `*`).
   `python <skill>/scripts/deck.py layouts template.pptx` shows the layouts first;
@@ -185,7 +187,8 @@ Pick the way in that fits:
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
-| `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)`, `chart(n, shape, rows)` | new table in the deck's style; fill a table; replace a chart's data |
+| `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
+| `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
 | `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |

@@ -34,6 +34,7 @@ Three ways in, all doing the same operations:
                                            "1. " numbered; **太字**, *斜体*, [文字](https://...) links
        ![](figure.png)                  -> a picture beside the text, or filling the slide alone
        | 列 | 列 |                      -> a table
+       <!-- chart: column -->           -> the table below it as a chart (bar, line, pie, ...)
        > 話すこと                        -> speaker notes
        <!-- layout: セクション見出し -->   -> this layout instead of the one chosen
 
@@ -162,16 +163,16 @@ class Deck:
     # -- slides ------------------------------------------------------------------------------
 
     def add_slide(self, title=None, body=None, layout="auto", at=None, subtitle=None, picture=None,
-                  table=None, notes=None, keep_empty: bool = False) -> int:
+                  table=None, notes=None, keep_empty: bool = False, chart=None, chart_type: str = "column") -> int:
         """A new slide in one of the deck's layouts, filled. body: lines, two spaces of indent
         per bullet level. picture: beside the text, or filling the content area alone. table:
         rows (lists of cell texts, the first row the header). Returns its number."""
         if layout == "auto":
             if subtitle is not None and body is None and picture is None and table is None:
                 layout = "title_slide"
-            elif picture and body:
+            elif (picture or chart) and body:
                 layout = "two_content" if self.layout("two_content") is not None else "content"
-            elif body or picture or table:
+            elif body or picture or table or chart:
                 layout = "content"
             else:
                 layout = "title_only"
@@ -222,6 +223,8 @@ class Deck:
             self.picture(n, picture, box=[v / EMU_CM for v in take_area(False)])
         if table:
             self.add_table(n, table, box=[v / EMU_CM for v in take_area(True)])
+        if chart:
+            self.add_chart(n, chart, kind=chart_type, box=[v / EMU_CM for v in take_area(False)])
         if not keep_empty:
             for p in list(slide.placeholders):
                 if p.placeholder_format.idx not in used and p.placeholder_format.type not in (P.TITLE, P.CENTER_TITLE) \
@@ -368,6 +371,62 @@ class Deck:
             pe.cmd_chart(self.prs, SimpleNamespace(slide=slide, shape=str(shape), data=f.name, show=False))
         finally:
             Path(f.name).unlink()
+
+    def add_chart(self, slide: int, rows, kind: str = "column", box="free", title=None,
+                  number_format=None, legend=None, labels=None) -> int:
+        """A chart PowerPoint can edit (its data opens in Excel), in the deck's theme colours.
+        rows: the corner cell and series names, then one row per category ("月,売上,利益" /
+        "4月,120,30"). kind: column, bar, stacked, stacked_bar, line, pie, doughnut, area.
+        A legend shows when there is more than one series (or for a pie); a pie shows percentages.
+        Returns the chart's shape id."""
+        from pptx.chart.data import CategoryChartData
+        from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
+        from pptx.util import Pt
+        kinds = {"column": XL_CHART_TYPE.COLUMN_CLUSTERED, "bar": XL_CHART_TYPE.BAR_CLUSTERED,
+                 "stacked": XL_CHART_TYPE.COLUMN_STACKED, "stacked_bar": XL_CHART_TYPE.BAR_STACKED,
+                 "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE,
+                 "doughnut": XL_CHART_TYPE.DOUGHNUT, "area": XL_CHART_TYPE.AREA}
+        if kind not in kinds:
+            raise EditError(f"chart kind {kind!r}: choose from {', '.join(kinds)}")
+        rows = [[str(c) for c in r] for r in rows]
+        if len(rows) < 2 or len(rows[0]) < 2:
+            raise EditError("a chart needs a header row (corner, series names) and at least one category row")
+        head, body = rows[0], rows[1:]
+        data = CategoryChartData(number_format=number_format or "General")
+        data.categories = [r[0] for r in body]
+        for j, name in enumerate(head[1:], start=1):
+            data.add_series(name, [pe._number(r[j] if j < len(r) else "", f"row {i} column {j + 1}")
+                                   for i, r in enumerate(body, start=2)])
+        if box == "free":
+            box = self.free_area(slide)
+        l, t, w, h = (_cm(v) for v in box)
+        frame = self.slide(slide).shapes.add_chart(kinds[kind], l, t, w, h, data)
+        chart = frame.chart
+        chart.font.size = Pt(12)
+        series_n = len(head) - 1
+        show_legend = legend if legend is not None else (series_n > 1 or kind in ("pie", "doughnut"))
+        chart.has_legend = bool(show_legend)
+        if show_legend:
+            chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+            chart.legend.include_in_layout = False
+        if title:
+            chart.has_title = True
+            chart.chart_title.text_frame.text = str(title)
+        else:
+            chart.has_title = False
+        if labels if labels is not None else kind in ("pie", "doughnut"):
+            plot = chart.plots[0]
+            plot.has_data_labels = True
+            dl = plot.data_labels
+            if kind in ("pie", "doughnut"):
+                dl.show_percentage, dl.show_value, dl.number_format, dl.number_format_is_linked = True, False, "0%", False
+                if kind == "pie":
+                    dl.position = XL_LABEL_POSITION.OUTSIDE_END
+            else:
+                dl.show_value = True
+        print(f"[deck] slide {slide}: {kind} chart of {series_n} series x {len(body)} categories at "
+              f"{l / EMU_CM:.1f},{t / EMU_CM:.1f} cm")
+        return frame.shape_id
 
     def add_text(self, slide: int, text, box, size=None, bold=None, color=None, align=None) -> int:
         """A text box at box [left, top, width, height] in cm; returns its shape id."""
@@ -906,10 +965,14 @@ def parse_outline(md: str, base: Path) -> list[dict]:
         m = re.match(r"^(#{1,2})\s+(.*)$", line)
         if m:
             cur = {"title": m[2].strip(), "level": len(m[1]), "body": [], "picture": None, "table": [],
-                   "notes": [], "layout": None}
+                   "notes": [], "layout": None, "chart": None}
             slides.append(cur)
             continue
         if cur is None or not line.strip() or re.fullmatch(r"-{3,}", line.strip()):
+            continue
+        cm = re.match(r"^<!--\s*chart:\s*(\w+)\s*-->$", line.strip())
+        if cm:
+            cur["chart"] = cm[1]          # the table that follows becomes this kind of chart
             continue
         lm = re.match(r"^<!--\s*layout:\s*(.+?)\s*-->$", line.strip())
         if lm:
@@ -947,7 +1010,9 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False) -
             layout = s["layout"] or ("title_slide" if i == 0 else "section")
             d.add_slide(title=s["title"], subtitle=body, layout=layout, notes="\n".join(s["notes"]) or None)
         else:
-            d.add_slide(title=s["title"], body=body, picture=s["picture"], table=s["table"] or None,
+            chart = s["table"] if s["chart"] and s["table"] else None
+            d.add_slide(title=s["title"], body=body, picture=s["picture"], table=None if chart else (s["table"] or None),
+                        chart=chart, chart_type=s["chart"] or "column",
                         layout=s["layout"] or "auto", notes="\n".join(s["notes"]) or None)
     d.save(out)
     return d
@@ -955,7 +1020,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False) -
 
 # -- CLI -------------------------------------------------------------------------------------
 
-OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table",
+OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
        "chart", "add_text", "notes", "place", "style", "remove", "fit")
 
 

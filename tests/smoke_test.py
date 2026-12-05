@@ -463,6 +463,40 @@ def deck_groups(d: Path) -> None:
           f"{text}\nB {bb} A {a_before}->{a_after} group {(gl, gt, gw, gh)}")
 
 
+def deck_charts(d: Path) -> None:
+    """An outline table marked <!-- chart: kind --> becomes an editable chart; add_chart makes one
+    from rows, and an unknown kind is named with the choices."""
+    from pptx import Presentation
+    from pptx.enum.chart import XL_CHART_TYPE
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    (d / "charts.md").write_text(
+        "## 推移\n- 前年比 12% 増\n<!-- chart: column -->\n| 月 | 売上 | 利益 |\n|---|---|---|\n| 4月 | 1,200 | 300 |\n| 5月 | 1,500 | 420 |\n\n"
+        "## 構成\n<!-- chart: pie -->\n| 地域 | 売上 |\n|---|---|\n| 東 | 45 |\n| 西 | 55 |\n", encoding="utf-8")
+    out = d / "charts.pptx"
+    import io, contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        deck_mod.build(d / "sample.pptx", d / "charts.md", out)
+    prs = Presentation(out)
+    c1 = [sh for sh in prs.slides[0].shapes if sh.has_chart][0].chart
+    c2 = [sh for sh in prs.slides[1].shapes if sh.has_chart][0].chart
+    check("deck build: a table marked as a chart becomes a chart beside the text, with its series and categories",
+          c1.chart_type == XL_CHART_TYPE.COLUMN_CLUSTERED and [s.name for s in c1.series] == ["売上", "利益"]
+          and list(c1.plots[0].categories) == ["4月", "5月"] and list(c1.series[0].values) == [1200.0, 1500.0]
+          and c1.has_legend and c2.chart_type == XL_CHART_TYPE.PIE and c2.plots[0].has_data_labels
+          and not any(sh.has_table for s in prs.slides for sh in s.shapes), "")
+    dk = deck_mod.Deck(out)
+    try:
+        dk.add_chart(1, [["", "a"], ["x", 1]], kind="radar")
+        msg = ""
+    except deck_mod.EditError as e:
+        msg = str(e)
+    check("deck add_chart names the kinds it knows", "choose from column, bar" in msg, msg)
+    if have_powerpoint():
+        o = pptx_power_open([out])
+        check("PowerPoint opens a deck with charts made by deck", "OK" in o, o)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1330,6 +1364,7 @@ def main() -> int:
         deck_footers(d)
         deck_markup(d)
         deck_groups(d)
+        deck_charts(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")
