@@ -395,6 +395,35 @@ def deck_footers(d: Path) -> None:
           f"{kinds(dk.slide(n))} {kinds(dk.slide(t))} {kinds(fresh.slide(m))}")
 
 
+def deck_markup(d: Path) -> None:
+    """Outline and deck text read **bold**, *italic*, [links](https://...) and numbered items
+    as formatting; A*B stays as written, and pptx_edit text only reads markup when asked."""
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    (d / "markup.md").write_text("## 要点\n- **重要**: 期限は*今週*中\n- 詳細は [社内](https://example.com/a) を参照\n"
+                                 "1. 手順一\n2. 手順二\n  - 補足 A*B\n", encoding="utf-8")
+    out = d / "markup.pptx"
+    deck_mod.build(d / "template.pptx" if (d / "template.pptx").exists() else d / "sample.pptx", d / "markup.md", out)
+    paras = Presentation(out).slides[0].placeholders[1].text_frame.paragraphs
+    runs = [[(r.text, r.font.bold, r.font.italic, r.hyperlink.address) for r in p.runs] for p in paras]
+    nums = ["buAutoNum" in p._p.xml for p in paras]
+    check("deck: **bold**, *italic*, links and numbered items become formatting; A*B stays",
+          runs[0] == [("重要", True, None, None), (": 期限は", None, None, None), ("今週", None, True, None), ("中", None, None, None)]
+          and runs[1][1] == ("社内", None, None, "https://example.com/a") and nums == [False, False, True, True, False]
+          and paras[2].text == "手順一" and paras[4].text == "補足 A*B", str(runs) + str(nums))
+    plain = d / "plain.pptx"
+    run(EDIT / "pptx_edit.py", out, "--out", plain, "text", "1", "--shape", "ph:1", "--text", "**そのまま** 1. も")
+    marked = d / "marked.pptx"
+    run(EDIT / "pptx_edit.py", out, "--out", marked, "text", "1", "--shape", "ph:1", "--text", "**太字**", "--markup")
+    check("pptx_edit text keeps asterisks unless --markup is given",
+          Presentation(plain).slides[0].placeholders[1].text_frame.text == "**そのまま** 1. も"
+          and Presentation(marked).slides[0].placeholders[1].text_frame.paragraphs[0].runs[0].font.bold is True, "")
+    if have_powerpoint():
+        o = pptx_power_open([out, marked])
+        check("PowerPoint opens decks with links and numbering written by deck", o.count("OK") == 2, o)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1260,6 +1289,7 @@ def main() -> int:
         pptx_replace_more(d)
         pptx_estimate(d)
         deck_footers(d)
+        deck_markup(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

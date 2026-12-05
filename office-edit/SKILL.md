@@ -63,7 +63,7 @@ rather than guessing.
    | Replace text in PowerPoint (slides, tables, groups, notes, SmartArt, chart titles) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
    | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
    | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
-   | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
+   | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level; `--markup` reads `**bold**`, `*italic*`, links and `1. ` numbering) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
    | PowerPoint: place a picture inside a shape's box or a box in cm, or swap a picture, proportions kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` |
    | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
    | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
@@ -158,8 +158,10 @@ Pick the way in that fits:
 
 - **An outline of new slides** (「この内容でスライドを作って」): write Markdown and build it in
   the user's template. `# 題` is the title slide (later `#` are section slides), `## 題` a slide,
-  `- ` bullets (two spaces per level), `![](fig.png)` a picture beside the text, `| a | b |` a
-  table, `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout.
+  `- ` bullets (two spaces per level), `1. ` numbered items, `**太字**`, `*斜体*`,
+  `[文字](https://...)` links, `![](fig.png)` a picture beside the text, `| a | b |` a table,
+  `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout. The same markup works in
+  `add_slide(body=...)` and `text(...)` (pass `markup=False` for text that must keep its `*`).
   `python <skill>/scripts/deck.py layouts template.pptx` shows the layouts first;
   `deck.py build template.pptx outline.md --out new.pptx --render png/`.
 - **A list of edits to an existing deck**: a JSON list of steps, each `{"op": <method>, ...}`;

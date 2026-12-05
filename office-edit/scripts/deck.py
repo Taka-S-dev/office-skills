@@ -30,7 +30,8 @@ Three ways in, all doing the same operations:
        deck.py build template.pptx outline.md --out new.pptx
 
        # 会議資料の題名                 -> title slide; the lines under it are the subtitle
-       ## スライドの題                   -> a slide; "- " lines are bullets (two spaces per level)
+       ## スライドの題                   -> a slide; "- " lines are bullets (two spaces per level),
+                                           "1. " numbered; **太字**, *斜体*, [文字](https://...) links
        ![](figure.png)                  -> a picture beside the text, or filling the slide alone
        | 列 | 列 |                      -> a table
        > 話すこと                        -> speaker notes
@@ -304,12 +305,15 @@ class Deck:
 
     # -- shapes ------------------------------------------------------------------------------
 
-    def _fill(self, n: int, sh, text: str) -> None:
-        pe.cmd_text(self.prs, SimpleNamespace(slide=n, shape=str(sh.shape_id), text=text, text_file=None))
+    def _fill(self, n: int, sh, text: str, markup: bool = True) -> None:
+        pe.cmd_text(self.prs, SimpleNamespace(slide=n, shape=str(sh.shape_id), text=text, text_file=None,
+                                              markup=markup))
 
-    def text(self, slide: int, shape, text) -> None:
-        """Set a shape's text in the template's formatting; two spaces of indent per level."""
-        self._fill(slide, self.shape(slide, shape), _text(text))
+    def text(self, slide: int, shape, text, markup: bool = True) -> None:
+        """Set a shape's text in the template's formatting; two spaces of indent per level.
+        **bold**, *italic*, [text](https://...) and a leading "1. " (numbering) are read as
+        formatting unless markup=False."""
+        self._fill(slide, self.shape(slide, shape), _text(text), markup)
 
     def picture(self, slide: int, image, into=None, box=None, replace=None) -> None:
         """Place a picture inside a shape's box (an empty placeholder makes room), inside a box
@@ -825,11 +829,12 @@ def parse_outline(md: str, base: Path) -> list[dict]:
         if line.lstrip().startswith(">"):
             cur["notes"].append(line.lstrip()[1:].strip())
             continue
-        bm = re.match(r"^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$", line)
+        bm = re.match(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$", line)
         if bm:
             indent = len(bm[1].replace("\t", "  "))
             level = indent // 2 if indent % 4 or indent == 0 else indent // 4 if "    " in bm[1] else indent // 2
-            cur["body"].append("  " * min(level, 4) + bm[2])
+            number = "1. " if bm[2][0].isdigit() else ""      # PowerPoint numbers the items itself
+            cur["body"].append("  " * min(level, 4) + number + bm[3])
         else:
             cur["body"].append(line.strip())
     return slides

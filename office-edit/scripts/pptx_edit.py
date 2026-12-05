@@ -233,6 +233,45 @@ def _lines(a) -> list[tuple[int, str]]:
     return out
 
 
+_MARKUP = re.compile(r"\*\*(?P<b>.+?)\*\*|(?<![\*A-Za-z0-9])\*(?P<i>[^\s*](?:.*?[^\s*])?)\*(?![\*A-Za-z0-9])"
+                     r"|\[(?P<lt>[^\]]+)\]\((?P<url>https?://[^)\s]+|mailto:[^)\s]+)\)")
+# child order the schema requires inside a:rPr and a:pPr (PowerPoint rejects other orders)
+_RPR_ORDER = ("ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst", "effectDag",
+              "highlight", "uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym", "hlinkClick",
+              "hlinkMouseOver", "rtl", "extLst")
+_PPR_ORDER = ("lnSpc", "spcBef", "spcAft", "buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont",
+              "buNone", "buAutoNum", "buChar", "buBlip", "tabLst", "defRPr", "extLst")
+
+
+def parse_markup(text: str) -> list[tuple[str, bool, bool, str | None]]:
+    """[(text, bold, italic, link)] from **bold**, *italic* and [text](https://...)."""
+    out, pos = [], 0
+    for m in _MARKUP.finditer(text):
+        if m.start() > pos:
+            out.append((text[pos:m.start()], False, False, None))
+        if m.group("b") is not None:
+            out.append((m.group("b"), True, False, None))
+        elif m.group("i") is not None:
+            out.append((m.group("i"), False, True, None))
+        else:
+            out.append((m.group("lt"), False, False, m.group("url")))
+        pos = m.end()
+    if pos < len(text) or not out:
+        out.append((text[pos:], False, False, None))
+    return out
+
+
+def _insert_in_order(parent, child, order) -> None:
+    name = child.tag.rsplit("}", 1)[-1]
+    rank = order.index(name)
+    for i, existing in enumerate(parent):
+        other = existing.tag.rsplit("}", 1)[-1]
+        if other in order and order.index(other) > rank:
+            parent.insert(i, child)
+            return
+    parent.append(child)
+
+
 def cmd_text(prs, a) -> bool:
     """Replace a shape's text, one paragraph per line. Each new paragraph copies the formatting
     of the first existing paragraph at its level (else the first paragraph), so fonts, colours
@@ -258,17 +297,54 @@ def cmd_text(prs, a) -> bool:
         for child in list(p):
             if child.tag != f"{{{_A}}}pPr" and child.tag != f"{{{_A}}}endParaRPr":
                 p.remove(child)
-        r = p.makeelement(f"{{{_A}}}r", {})
-        if rpr is not None:
-            r.append(rpr)
-        t = r.makeelement(f"{{{_A}}}t", {})
-        t.text = text
-        r.append(t)
+        numbered = False
+        if getattr(a, "markup", False):
+            m = re.match(r"(\d+)[.)]\s+(.*)$", text)
+            if m:
+                numbered, text = True, m.group(2)
+        segments = parse_markup(text) if getattr(a, "markup", False) else [(text, False, False, None)]
         end = p.find("a:endParaRPr", _NS)
-        if end is not None:
-            end.addprevious(r)
-        else:
-            p.append(r)
+        for seg, bold, italic, url in segments:
+            r = p.makeelement(f"{{{_A}}}r", {})
+            r_pr = copy.deepcopy(rpr) if rpr is not None else r.makeelement(f"{{{_A}}}rPr", {})
+            if bold:
+                r_pr.set("b", "1")
+            if italic:
+                r_pr.set("i", "1")
+            if url:
+                from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+                rid = prs.slides[n - 1].part.relate_to(url, RT.HYPERLINK, is_external=True)
+                link = r_pr.makeelement(f"{{{_A}}}hlinkClick", {f"{{{_NS['r']}}}id": rid})
+                _insert_in_order(r_pr, link, _RPR_ORDER)
+            if len(r_pr) or r_pr.attrib:
+                r.append(r_pr)
+            t = r.makeelement(f"{{{_A}}}t", {})
+            t.text = seg
+            r.append(t)
+            if end is not None:
+                end.addprevious(r)
+            else:
+                p.append(r)
+        if numbered:
+            ppr = p.find("a:pPr", _NS)
+            if ppr is None:
+                ppr = p.makeelement(f"{{{_A}}}pPr", {})
+                p.insert(0, ppr)
+            for child in list(ppr):
+                if child.tag.rsplit("}", 1)[-1] in ("buNone", "buAutoNum", "buChar", "buBlip"):
+                    ppr.remove(child)
+            _insert_in_order(ppr, ppr.makeelement(f"{{{_A}}}buAutoNum", {"type": "arabicPeriod"}), _PPR_ORDER)
+            # a template's hanging indent is sized for a bullet "・"; "10." needs more room
+            import pptx_check as pc
+            chain = pc._ppr_chain(sh, p, level)
+            size = pc._sz(rpr) if rpr is not None and pc._sz(rpr) else \
+                pc._first(chain, lambda e: pc._sz(e.find("a:defRPr", _NS))) or pc._style_size(sh, level) or 18.0
+            mar = pc._first(chain, lambda e: int(e.get("marL")) if e.get("marL") else None) or 0
+            hang = -(pc._first(chain, lambda e: int(e.get("indent")) if e.get("indent") else None) or 0)
+            need = int(size * 1.6 * EMU_PT)
+            if hang < need:
+                ppr.set("marL", str(mar + need - hang))
+                ppr.set("indent", str(-need))
         ppr = p.find("a:pPr", _NS)
         if level or (ppr is not None and ppr.get("lvl")):
             if ppr is None:
@@ -702,6 +778,8 @@ def main(argv=None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--text", help=r"lines separated by \n; two leading spaces per bullet level")
     g.add_argument("--file", dest="text_file", help="UTF-8 text file, one paragraph per line")
+    p.add_argument("--markup", action="store_true",
+                   help="read **bold**, *italic*, [text](https://...) and a leading '1. ' as numbering")
     p = sub.add_parser("picture", help="place a picture, proportions kept")
     p.add_argument("slide", type=int)
     p.add_argument("image")
