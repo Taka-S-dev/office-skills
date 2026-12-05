@@ -535,6 +535,35 @@ def deck_keep_design(d: Path) -> None:
         check("PowerPoint opens a deck with a second design copied in", "OK" in o, o)
 
 
+def deck_autofit(d: Path) -> None:
+    """build shrinks text that does not fit its placeholder (never below 12 pt) and says when that
+    is not enough; --no-fit leaves it."""
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_check as pc
+    import io, contextlib
+    item = "- 要点: 当社の売上は前年比で増加しました。新規顧客の獲得とサービス改善が寄与しています。\n"
+    (d / "long.md").write_text("## 少し長い\n" + item * 9 + "\n## 長すぎる\n" + item * 30, encoding="utf-8")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        dk = deck_mod.build(d / "sample.pptx", d / "long.md", d / "long.pptx")
+        raw = deck_mod.build(d / "sample.pptx", d / "long.md", d / "long_raw.pptx", fit=False)
+    o = buf.getvalue()
+
+    def state(deck, n):
+        it = [i for i in pc.collect(deck.slide(n), n) if i.kind == "text" and i.text.startswith("要点")][0]
+        pc.estimate(it)
+        size = next(r.font.size.pt for p in it._shape.text_frame.paragraphs for r in p.runs if r.font.size) \
+            if any(r.font.size for p in it._shape.text_frame.paragraphs for r in p.runs) else None
+        return it.need_h <= it.room_h + 0.5, size
+    fits1, size1 = state(dk, 1)
+    fits2, size2 = state(dk, 2)
+    raw_fits, raw_size = state(raw, 1)
+    check("deck build fits long text by smaller type, stops at 12 pt and says so; fit=False leaves it",
+          fits1 and size1 and 12 <= size1 < 28 and not fits2 and size2 == 12 and "still too long at 12 pt" in o
+          and not raw_fits and raw_size is None, o[-600:] + f" {size1} {size2} {raw_size}")
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1409,6 +1438,7 @@ def main() -> int:
         deck_groups(d)
         deck_charts(d)
         deck_keep_design(d)
+        deck_autofit(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

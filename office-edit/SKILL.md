@@ -165,7 +165,9 @@ Pick the way in that fits:
   `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout. The same markup works in
   `add_slide(body=...)` and `text(...)` (pass `markup=False` for text that must keep its `*`).
   `python <skill>/scripts/deck.py layouts template.pptx` shows the layouts first;
-  `deck.py build template.pptx outline.md --out new.pptx --render png/`.
+  `deck.py build template.pptx outline.md --out new.pptx --render png/`. Text longer than its
+  placeholder is set smaller to fit, never below 12 pt; what was shrunk, and what is still too
+  long at 12 pt, is printed: shorten those or split the slide (`--no-fit` to keep sizes).
 - **A list of edits to an existing deck**: a JSON list of steps, each `{"op": <method>, ...}`;
   `deck.py apply deck.pptx steps.json --out new.pptx --render png/`.
 - **Anything else**: your own Python script in the scratchpad that imports the class. `d.prs`
@@ -190,7 +192,7 @@ Pick the way in that fits:
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
-| `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
+| `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)`, `fit_all(slides, min_size=12)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
 | `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
 | `check(slides, render)`, `render(out, slides, before)` | the layout check; slide pictures, one sheet of all, before/after |

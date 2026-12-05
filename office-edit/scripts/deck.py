@@ -562,6 +562,41 @@ class Deck:
         measures with PowerPoint)."""
         pe.fit_by_estimate(self.prs, slide, self.shape(slide, shape), min_size)
 
+    def fit_all(self, slides=None, min_size: float = 12) -> list[str]:
+        """Make every text that does not fit its box fit: a box set to grow with its text grows (as
+        PowerPoint would on the next edit), any other text gets smaller a point at a time, never
+        below min_size. Estimated, so it runs anywhere; check() afterwards measures with
+        PowerPoint where it is installed. Returns what changed."""
+        import io
+        import contextlib
+        import pptx_check as pc
+        nums = slide_numbers(str(slides), len(self.prs.slides)) if slides else range(1, len(self.prs.slides) + 1)
+        done = []
+        for n in nums:
+            for it in pc.collect(self.slide(n), n):
+                if it.kind != "text" or it.group:
+                    continue
+                pc.estimate(it)
+                if it.need_h <= it.room_h + 0.5:
+                    continue
+                sh = it._shape
+                if it.autosize == "shape":
+                    grow = int((it.need_h - it.room_h + 2) * pc.EMU_PT)
+                    sh.height = sh.height + grow
+                    done.append(f"slide {n}: {sh.name!r} grown by {grow / EMU_CM:.1f} cm to hold its text")
+                    continue
+                before = next((r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size), None) \
+                    or pc._style_size(sh, 0) or 18.0
+                with contextlib.redirect_stdout(io.StringIO()):
+                    pe.fit_by_estimate(self.prs, n, sh, min_size)
+                pc.estimate(it)
+                after = next((r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size), before)
+                still = "" if it.need_h <= it.room_h + 0.5 else f"; still too long at {min_size:g} pt: shorten it"
+                done.append(f"slide {n}: {sh.name!r} text {before:g} -> {after:g} pt{still}")
+        for line in done:
+            print(f"[deck] fit: {line}")
+        return done
+
     # -- result ------------------------------------------------------------------------------
 
     def save(self, out=None, backup: bool = True) -> Path:
@@ -1052,7 +1087,7 @@ def parse_outline(md: str, base: Path) -> list[dict]:
     return slides
 
 
-def build(template: Path, outline: Path, out: Path, keep_slides: bool = False) -> Deck:
+def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, fit: bool = True) -> Deck:
     d = Deck(template, clear=not keep_slides)
     for i, s in enumerate(parse_outline(outline.read_text(encoding="utf-8"), outline.parent)):
         body = "\n".join(s["body"]) or None
@@ -1064,6 +1099,8 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False) -
             d.add_slide(title=s["title"], body=body, picture=s["picture"], table=None if chart else (s["table"] or None),
                         chart=chart, chart_type=s["chart"] or "column",
                         layout=s["layout"] or "auto", notes="\n".join(s["notes"]) or None)
+    if fit:
+        d.fit_all()        # text longer than its placeholder: smaller type, never below 12 pt
     d.save(out)
     return d
 
@@ -1071,7 +1108,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False) -
 # -- CLI -------------------------------------------------------------------------------------
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
-       "chart", "add_text", "notes", "place", "style", "remove", "fit")
+       "chart", "add_text", "notes", "place", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:
@@ -1112,6 +1149,8 @@ def main(argv=None) -> int:
     p.add_argument("outline", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--keep-slides", action="store_true", help="append after the template's own slides")
+    p.add_argument("--no-fit", action="store_true",
+                   help="leave text that does not fit as it is (default: shrink it, not below 12 pt)")
     p.add_argument("--no-check", action="store_true")
     p.add_argument("--render", type=Path, help="write a PNG per slide here (needs PowerPoint)")
     a = ap.parse_args(argv)
@@ -1132,7 +1171,7 @@ def main(argv=None) -> int:
             apply(d, json.loads(a.steps.read_text(encoding="utf-8")))
             d.save(a.out)
         else:
-            d = build(a.template, a.outline, a.out, a.keep_slides)
+            d = build(a.template, a.outline, a.out, a.keep_slides, fit=not a.no_fit)
     except EditError as e:
         sys.exit(f"[deck] {e}")
     if not a.no_check:
