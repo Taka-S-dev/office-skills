@@ -95,8 +95,13 @@ to reason about layout.
 **Placeholders differ by layout.** `slide.placeholders[1]` is the body on "Title and Content"
 but may not exist on "Title Only". Check `[(p.placeholder_format.idx, p.name) for p in slide.placeholders]`.
 
-**Charts** can be edited via `chart.replace_data(CategoryChartData(...))`; text replace does
-not reach chart labels. SmartArt is not supported at all.
+**Charts** are data, not text: text replace does not reach their labels or numbers. Use
+`pptx_edit.py chart` (it calls `chart.replace_data`, keeping the chart's type and colours). A
+chart pasted as a picture cannot be updated; replace the picture. SmartArt is not supported.
+
+**Tables have no add-row or delete-row call.** `pptx_edit.py table` copies the last row for new
+rows, so borders and fonts match, and makes the frame as tall as its rows; text that wraps can
+still make the table taller than that, which `pptx_check.py` reports.
 
 **Fonts and autofit.** python-pptx does not lay text out, so it never shrinks text or grows a
 box: a longer text spills out of its box and over whatever is below, and the file shows no sign

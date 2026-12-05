@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Slide and shape edits python-pptx has no safe call for: list, duplicate, delete, move,
-set a shape's text, place a picture, shrink text to fit.
+set a shape's text, place a picture, shrink text to fit, update a chart's data, fill a table.
 
 Each command opens the deck, makes one change and saves (to --out, or in place after writing
 deck.pptx.bak). Run pptx_check.py on the result: it reports text that no longer fits and
@@ -20,6 +20,14 @@ Usage:
     pptx_edit.py deck.pptx picture 3 chart.png --box 2,4,12,7         # left,top,width,height in cm
     pptx_edit.py deck.pptx picture 3 new.png --replace 6              # swap the picture, same box
     pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]            # shrink text until it fits
+    pptx_edit.py deck.pptx chart 4 --shape 4 --show                   # the chart's data as CSV
+    pptx_edit.py deck.pptx chart 4 --shape 4 --data sales.csv         # new categories / series / values
+    pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]   # rows added or removed to fit
+
+Data files are CSV or TSV (UTF-8 or Shift_JIS). For a chart: the first row is the corner cell
+and the series names, then one row per category ("月,売上,利益" / "4月,120,30"). For a table:
+one row per table row; with --keep-header the table's first row stays and the file holds only
+the rows below it. Added table rows copy the formatting of the last row.
 """
 
 from __future__ import annotations
@@ -275,6 +283,166 @@ def cmd_text(prs, a) -> bool:
     return True
 
 
+# -- chart / table data ----------------------------------------------------------------------
+
+def read_rows(path: str) -> list[list[str]]:
+    import csv
+    import io
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "cp932"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise EditError(f"{path}: not UTF-8 or Shift_JIS text")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    delim = "\t" if path.lower().endswith(".tsv") or ("\t" in text.split("\n", 1)[0] and "," not in text.split("\n", 1)[0]) else ","
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delim))   # a quoted cell may hold line breaks
+    while rows and not any(c.strip() for c in rows[-1]):
+        rows.pop()
+    if not rows:
+        raise EditError(f"{path} has no rows")
+    return rows
+
+
+def _number(cell: str, where: str):
+    s = cell.strip().replace(",", "").replace("，", "")
+    if s in ("", "-"):
+        return None
+    pct = s.endswith("%")
+    try:
+        v = float(s.rstrip("%"))
+    except ValueError:
+        raise EditError(f"{where}: {cell!r} is not a number")
+    return v / 100 if pct else v
+
+
+def cmd_chart(prs, a) -> bool:
+    """Show or replace a chart's data. The chart keeps its type, colours and labels; series are
+    matched by position, so series 1 keeps series 1's formatting."""
+    from pptx.chart.data import CategoryChartData
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    sh = find_shape(prs.slides[n - 1], a.shape)
+    if not getattr(sh, "has_chart", False) or not sh.has_chart:
+        raise EditError(f"shape {sh.shape_id} {sh.name!r} is not a chart (a picture of a chart cannot be updated; "
+                        "replace it with `picture --replace`)")
+    chart = sh.chart
+    plot = chart.plots[0] if len(chart.plots) else None
+    cats = list(plot.categories) if plot is not None else []
+    series = [s for p in chart.plots for s in p.series]
+    if a.show or not a.data:
+        print(",".join(["", *[s.name for s in series]]))
+        for i, c in enumerate(cats):
+            print(",".join([str(c), *["" if i >= len(s.values) or s.values[i] is None else f"{s.values[i]:g}"
+                                      for s in series]]))
+        return False
+    xml = chart._chartSpace.xml
+    if any(t in xml for t in ("<c:scatterChart", "<c:bubbleChart")):
+        raise EditError("this chart plots x against y (scatter or bubble); only charts with categories are supported")
+    rows = read_rows(a.data)
+    head, body = rows[0], rows[1:]
+    if len(head) < 2 or not body:
+        raise EditError(f"{a.data}: need a header row (corner, series names) and at least one category row")
+    fmt = chart._chartSpace.find(".//{http://schemas.openxmlformats.org/drawingml/2006/chart}formatCode")
+    data = CategoryChartData(number_format=fmt.text if fmt is not None and fmt.text else "General")
+    data.categories = [r[0] for r in body]
+    for j, name in enumerate(head[1:], start=1):
+        data.add_series(name, [_number(r[j] if j < len(r) else "", f"{a.data} row {i} column {j + 1}")
+                               for i, r in enumerate(body, start=2)])
+    chart.replace_data(data)
+    old_names = [s.name for s in series]
+    print(f"[pptx_edit] slide {n}, chart {sh.shape_id} {sh.name!r}: {len(cats)} -> {len(body)} categories, "
+          f"series {old_names} -> {head[1:]}")
+    if len(head) - 1 > len(old_names):
+        print("[pptx_edit] note: added series take the chart's default colours; look at the slide")
+    return True
+
+
+def _set_cell_text(tc, text: str) -> None:
+    """Text of a table cell, one paragraph per line, in the formatting of its first run."""
+    txbody = tc.find("a:txBody", _NS)
+    if txbody is None:
+        txbody = copy.deepcopy(etree_txbody())
+        tc.insert(0, txbody)
+    paras = txbody.findall("a:p", _NS)
+    tmpl = paras[0] if paras else txbody.makeelement(f"{{{_A}}}p", {})
+    first_run = tmpl.find("a:r", _NS)
+    rpr = first_run.find("a:rPr", _NS) if first_run is not None else None
+    if rpr is None:
+        end = tmpl.find("a:endParaRPr", _NS)
+        rpr = end if end is not None else None
+    for p in paras:
+        txbody.remove(p)
+    for line in text.split("\n"):
+        p = copy.deepcopy(tmpl)
+        for child in list(p):
+            if child.tag not in (f"{{{_A}}}pPr", f"{{{_A}}}endParaRPr"):
+                p.remove(child)
+        if line:
+            r = p.makeelement(f"{{{_A}}}r", {})
+            if rpr is not None:
+                nr = copy.deepcopy(rpr)
+                nr.tag = f"{{{_A}}}rPr"
+                r.append(nr)
+            t = r.makeelement(f"{{{_A}}}t", {})
+            t.text = line
+            r.append(t)
+            end = p.find("a:endParaRPr", _NS)
+            if end is not None:
+                end.addprevious(r)
+            else:
+                p.append(r)
+        txbody.append(p)
+
+
+def etree_txbody():
+    from lxml import etree
+    return etree.fromstring(f'<a:txBody xmlns:a="{_A}"><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>')
+
+
+def cmd_table(prs, a) -> bool:
+    """Fill a table from rows; rows are added (copying the last row) or removed at the bottom."""
+    (n,) = slide_numbers(str(a.slide), len(prs.slides))
+    sh = find_shape(prs.slides[n - 1], a.shape)
+    if not getattr(sh, "has_table", False) or not sh.has_table:
+        raise EditError(f"shape {sh.shape_id} {sh.name!r} is not a table")
+    tbl = sh.table._tbl
+    trs = tbl.findall("a:tr", _NS)
+    ncols = len(tbl.findall("a:tblGrid/a:gridCol", _NS))
+    rows = read_rows(a.data)
+    start = 1 if a.keep_header else 0
+    if a.keep_header and not trs:
+        raise EditError("the table has no rows to keep")
+    wide = max(len(r) for r in rows)
+    if wide > ncols:
+        raise EditError(f"{a.data} has {wide} columns, the table {ncols}; add the column in PowerPoint first")
+    want = start + len(rows)
+    def merged(tr) -> bool:
+        return any(tc.get(k) for tc in tr.findall("a:tc", _NS) for k in ("gridSpan", "rowSpan", "hMerge", "vMerge"))
+    if any(merged(tr) for tr in trs[start:]) and want != len(trs):
+        raise EditError("the rows to change hold merged cells; adding or removing rows there needs PowerPoint")
+    before = len(trs)
+    while len(trs) < want:
+        new = copy.deepcopy(trs[-1])
+        trs[-1].addnext(new)
+        trs.append(new)
+    while len(trs) > want and len(trs) > start + 1:
+        tbl.remove(trs.pop())
+    for tr, values in zip(trs[start:], rows):
+        for j, tc in enumerate(tr.findall("a:tc", _NS)):
+            if tc.get("hMerge") or tc.get("vMerge"):
+                continue
+            _set_cell_text(tc, values[j] if j < len(values) else "")
+    sh.height = sum(int(tr.get("h", "0")) for tr in tbl.findall("a:tr", _NS)) or sh.height
+    print(f"[pptx_edit] slide {n}, table {sh.shape_id} {sh.name!r}: {before} -> {len(trs)} row(s), "
+          f"{len(rows)} written" + (" below the kept header" if a.keep_header else ""))
+    if len(trs) > before:
+        print("[pptx_edit] the table is taller now: run pptx_check.py to see whether it runs into what is below")
+    return True
+
+
 # -- picture ---------------------------------------------------------------------------------
 
 def _fit(img: Path, l: int, t: int, w: int, h: int) -> tuple[int, int, int, int]:
@@ -441,6 +609,17 @@ def main(argv=None) -> int:
     p.add_argument("--shape", required=True)
     p.add_argument("--min-size", type=float, default=10.0, help="never below this size in pt (default 10)")
     p.add_argument("--engine", choices=["auto", "office", "estimate"], default="auto")
+    p = sub.add_parser("chart", help="show or replace a chart's categories, series and values")
+    p.add_argument("slide", type=int)
+    p.add_argument("--shape", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--show", action="store_true", help="print the current data as CSV")
+    g.add_argument("--data", help="CSV/TSV: corner,series... then category,values...")
+    p = sub.add_parser("table", help="fill a table from CSV/TSV, adding or removing rows at the bottom")
+    p.add_argument("slide", type=int)
+    p.add_argument("--shape", required=True)
+    p.add_argument("--data", required=True)
+    p.add_argument("--keep-header", action="store_true", help="the file holds only the rows below the header")
     a = ap.parse_args(argv)
 
     if not a.file.exists():
@@ -465,7 +644,8 @@ def main(argv=None) -> int:
             changed = True
         else:
             changed = {"list": cmd_list, "duplicate": cmd_duplicate, "delete": cmd_delete, "move": cmd_move,
-                       "text": cmd_text, "picture": cmd_picture}[a.cmd](prs, a)
+                       "text": cmd_text, "picture": cmd_picture, "chart": cmd_chart,
+                       "table": cmd_table}[a.cmd](prs, a)
     except EditError as e:
         sys.exit(f"[pptx_edit] {e}")
     if not changed:

@@ -197,6 +197,36 @@ def docx_edits(d: Path) -> None:
         check("docx_replace --track: Word opens the file and lists the revisions", "revisions=4" in r.stdout, r.stdout + r.stderr)
 
 
+def pptx_data(d: Path) -> None:
+    """pptx_edit chart replaces a chart's categories and series from CSV; table fills a table,
+    adding rows that copy the last one, and keeps line breaks inside a cell."""
+    edit = EDIT / "pptx_edit.py"
+    (d / "chart.csv").write_text('月,売上,利益\n4月,"1,200",30\n5月,1500,45\n6月,1700,\n', encoding="utf-8")
+    (d / "rows.csv").write_text('りんご,100\nみかん,200\nもも,"二行\nある"\n', encoding="cp932")
+    out = d / "data.pptx"
+    o = run(edit, d / "layout.pptx", "--out", out, "chart", "4", "--shape", "4", "--data", d / "chart.csv")
+    o += run(edit, out, "chart", "4", "--shape", "4", "--show")
+    check("pptx_edit chart: new categories, a second series and a blank value", ",売上,利益\n4月,1200,30\n5月,1500,45\n6月,1700,\n" in o, o)
+    o = run(edit, d / "sample.pptx", "--out", d / "table.pptx", "table", "2", "--shape", "3", "--data", d / "rows.csv", "--keep-header")
+    from pptx import Presentation
+    t = [sh for sh in Presentation(d / "table.pptx").slides[1].shapes if sh.has_table][0].table
+    cells = [[c.text for c in r.cells] for r in t.rows]
+    check("pptx_edit table: header kept, rows added in the last row's format, a line break stays in its cell",
+          cells == [["x", "y"], ["りんご", "100"], ["みかん", "200"], ["もも", "二行\nある"]], o + str(cells))
+    o = run(edit, d / "sample.pptx", "chart", "2", "--shape", "3", "--show", expect_ok=False)
+    check("pptx_edit chart on a table says it is not a chart", "is not a chart" in o, o)
+    if have_powerpoint():
+        ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $pp=New-Object -ComObject PowerPoint.Application;"
+              "foreach ($f in $env:DECKS.Split('|')) { try { $p=$pp.Presentations.Open($f,-1,0,0) } catch { 'OPEN FAILED'; continue };"
+              "foreach ($s in $p.Slides) { foreach ($sh in $s.Shapes) {"
+              "if ($sh.HasChart) { \"series=$($sh.Chart.SeriesCollection().Count) points=$($sh.Chart.SeriesCollection(1).Points().Count)\" }"
+              "if ($sh.HasTable) { \"rows=$($sh.Table.Rows.Count)\" } } }; $p.Close() }; $pp.Quit()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "DECKS": f"{out}|{d / 'table.pptx'}"})
+        check("pptx_edit chart / table: PowerPoint opens both decks and sees the new data",
+              "OPEN FAILED" not in r.stdout and "series=2 points=3" in r.stdout and "rows=4" in r.stdout, r.stdout + r.stderr)
+
+
 def pptx_layout(d: Path) -> None:
     """pptx_check finds what does not fit, overlaps or leaves the slide (estimated everywhere,
     measured where PowerPoint is installed); pptx_edit's slide and shape edits keep a deck that
@@ -937,6 +967,7 @@ def main() -> int:
         pptx_layout(d)
         xlsx_cells(d)
         docx_edits(d)
+        pptx_data(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

@@ -65,6 +65,8 @@ rather than guessing.
    | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
    | PowerPoint: place a picture inside a shape's box or a box in cm, or swap a picture, proportions kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` |
    | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
+   | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
+   | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
