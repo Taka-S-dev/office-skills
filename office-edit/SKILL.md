@@ -121,7 +121,10 @@ rather than guessing.
      against PowerPoint: never more than a few percent short, sometimes a line over, so an
      estimated problem near the limit may be a false alarm, but a missed one is unlikely). A
      font the width table lacks (a company font) is measured once in PowerPoint where it is
-     installed and remembered; elsewhere it is estimated a little wide. Look at the `--render` picture of every slide you changed and of every
+     installed and remembered; elsewhere it is estimated a little wide. Table cells are estimated
+     the same way, and a line in a box set not to wrap is checked for running out sideways. The
+     status line says whether sizes were measured or estimated and lists what it could not check
+     (SmartArt, a chart's labels): an OK covers only what it checked. Look at the `--render` picture of every slide you changed and of every
      "placed on top" item before saying the deck is done,
    - nothing you did not touch disappeared (charts, images, macros).
    Then tell the user what changed, cell by cell or pattern by pattern, and what you verified.

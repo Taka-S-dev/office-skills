@@ -44,6 +44,7 @@ EMU_PT = 12700
 TOUCH_PT = 2.0          # overlaps thinner than this are edges that touch, not overlaps
 FIT_TOL_PT = 1.5        # measured text may exceed its box by this much (rounding)
 EST_TOL = 0.10          # an estimate must be this much over before it is reported
+SIDE_TOL_PT = 4.0       # a line this much wider than its box stays within a point or two of each edge
 
 _NS = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main",
        "p": "http://schemas.openxmlformats.org/presentationml/2006/main"}
@@ -86,6 +87,9 @@ class Item:
     text_box: Box | None = None   # where the laid-out text really is (measured or estimated)
     need_h: float = 0.0       # height the text needs
     room_h: float = 0.0       # height the box gives it
+    need_w: float = 0.0       # width of the widest line
+    room_w: float = 0.0       # width the box gives a line
+    wrap: bool = True         # lines wrap at the box's width; when not, a long line runs out sideways
     autosize: str = ""        # "", "shape" (box grows), "shrink" (text shrinks)
     estimated: bool = False
     group: int = 0            # id of the group it belongs to, 0 when none
@@ -130,6 +134,7 @@ class Report:
     problems: dict[int, list[str]] = field(default_factory=dict)
     on_top: dict[int, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    unchecked: list[str] = field(default_factory=list)  # shapes whose text the check cannot see
     renders: list[str] = field(default_factory=list)
     advice: list[str] = field(default_factory=list)     # --consistency: what differs between slides
 
@@ -359,6 +364,8 @@ def apply_measured(items: list[Item], m: dict) -> None:
             it.text_box = Box(tl, tt, tw, th)
             it.need_h = th
             it.room_h = it.box.h - float(d.get("mt", 0)) - float(d.get("mb", 0))
+            it.need_w, it.room_w = tw, it.box.w      # a line past the insets is still inside the shape
+            it.wrap = int(d.get("wrap", -1) or 0) != 0
             it.autosize = {1: "shape", 2: "shrink"}.get(int(d.get("auto") or 0), "")
 
 
@@ -798,6 +805,9 @@ def estimate(it: Item) -> None:
     and paragraph spacing and indents, whole English words and Japanese line-break rules, and
     the box's insets."""
     sh = getattr(it, "_shape", None)
+    if sh is not None and it.kind == "table":
+        estimate_table(it)
+        return
     if sh is None or it.kind != "text":
         return
     tf = sh.text_frame
@@ -854,6 +864,7 @@ def estimate(it: Item) -> None:
         top = it.box.b - ins["bIns"] - need
     align = tf.paragraphs[0]._p.find("a:pPr", _NS) if tf.paragraphs else None
     algn = align.get("algn") if align is not None else None
+    it.need_w, it.room_w, it.wrap = used, it.box.w, wrap   # past the insets is still inside the shape
     used = min(used, width) if wrap else used
     left = it.box.l + ins["lIns"] + {"ctr": (width - used) / 2, "r": width - used}.get(algn, 0)
     it.text_box = Box(left, top, used, need)
@@ -861,6 +872,53 @@ def estimate(it: Item) -> None:
         it.autosize = "shape"
     elif norm is not None:
         it.autosize = "shrink"
+
+
+def _cell_need(sh, tc, width: float) -> float:
+    """Height a table cell's text needs at the cell's width, insets included."""
+    def ins(k, d):
+        v = tc.find("a:tcPr", _NS)
+        return int(v.get(k)) / EMU_PT if v is not None and v.get(k) else d
+    room = max(width - ins("marL", 7.2) - ins("marR", 7.2), 1.0)
+    need = 0.0
+    for p in tc.iter(f"{{{_NS['a']}}}p"):
+        pieces = []
+        for child in p:
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "br":
+                pieces.append(("\n", 18.0, None, None))
+            elif tag in ("r", "fld"):
+                rpr = child.find("a:rPr", _NS)
+                lat, ea = _run_fonts(sh, rpr, [])
+                t = child.find("a:t", _NS)
+                pieces += [(c, _sz(rpr) or 18.0, lat, ea) for c in (t.text or "" if t is not None else "")]
+        end = p.find("a:endParaRPr", _NS)
+        size = max((pc[1] for pc in pieces), default=_sz(end) or 18.0)
+        lines, _ = wrap_lines(pieces, room, 0.0, True)
+        need += lines * size * LINE_HEIGHT
+    return need + ins("marT", 3.6) + ins("marB", 3.6)
+
+
+def estimate_table(it: Item) -> None:
+    """A table's height once each row has grown to fit its cells' text, as PowerPoint grows
+    them: a row is never lower than set, and taller when a cell's text needs it."""
+    tbl = it._shape.table._tbl
+    cols = [int(g.get("w", "0")) / EMU_PT for g in tbl.findall("a:tblGrid/a:gridCol", _NS)]
+    rows = tbl.findall("a:tr", _NS)
+    heights = [int(tr.get("h", "0")) / EMU_PT for tr in rows]
+    for r, tr in enumerate(rows):
+        c = 0
+        for tc in tr.findall("a:tc", _NS):
+            span = int(tc.get("gridSpan", "1"))
+            down = int(tc.get("rowSpan", "1"))
+            if not (tc.get("hMerge") or tc.get("vMerge")):
+                need = _cell_need(it._shape, tc, sum(cols[c:c + span]))
+                have = sum(heights[r:r + down])
+                if need > have:                   # the last row it spans grows
+                    heights[min(r + down, len(heights)) - 1] += need - have
+            c += span
+    it.need_h, it.room_h, it.estimated = sum(heights), it.box.h, True
+    it.text_box = Box(it.box.l, it.box.t, it.box.w, max(sum(heights), it.box.h))
 
 
 # -- judging -----------------------------------------------------------------------------------
@@ -871,6 +929,17 @@ CONTENT = ("text", "picture", "table", "chart", "graphic")
 def overflow_line(it: Item) -> str | None:
     if it.kind not in ("text", "table") or not it.text_box:
         return None
+    wide = None
+    if it.kind == "text" and not it.wrap and it.room_w > 0 \
+            and it.need_w > (it.room_w * (1 + EST_TOL) if it.estimated else it.room_w) + SIDE_TOL_PT:
+        how = "estimated" if it.estimated else "measured by PowerPoint"
+        wide = (f"Text wider than its box: {it.label()} has a line {it.need_w:.0f} pt wide, the box is "
+                f"{max(it.room_w, 0):.0f} pt and set not to wrap, so the line runs out sideways ({how})")
+    tall = _tall_line(it)
+    return "; ".join(x for x in (tall, wide) if x) or None
+
+
+def _tall_line(it: Item) -> str | None:
     if it.estimated:
         if it.need_h <= it.room_h * (1 + EST_TOL):
             return None
@@ -986,6 +1055,11 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
         if render:
             rep.notes.append("--render needs PowerPoint; no pictures were made")
     judge(items, rep.width, rep.height, rep)
+    for it in items:
+        if it.kind == "graphic":
+            rep.unchecked.append(f"slide {it.slide}: {it.label()} (SmartArt or an embedded object: its text is not measured)")
+        elif it.kind == "chart":
+            rep.unchecked.append(f"slide {it.slide}: {it.label()} (chart: its labels are not measured)")
     return rep
 
 
@@ -1110,9 +1184,13 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
 def to_markdown(src: Path, rep: Report) -> str:
     how = "text measured by PowerPoint" if rep.engine == "powerpoint" else "text heights estimated (no PowerPoint)"
     n_prob = sum(len(v) for v in rep.problems.values())
+    scope = ("text and table sizes measured by PowerPoint" if rep.engine == "powerpoint" else
+             "text and table sizes estimated from font widths, not measured: one near the limit may be off a line")
+    if rep.unchecked:
+        scope += f"; {len(rep.unchecked)} shape(s) not checked, listed below: look at them in the slide pictures"
     out = [f"# pptx_check: {src.name}", "",
            f"{rep.slides} slide(s), {rep.width:.0f} x {rep.height:.0f} pt, {how}.", "",
-           f"**Status: {'OK' if not n_prob else f'{n_prob} problem(s) on {len(rep.problems)} slide(s)'}**", ""]
+           f"**Status: {'OK' if not n_prob else f'{n_prob} problem(s) on {len(rep.problems)} slide(s)'}** ({scope})", ""]
     out += [f"- note: {x}" for x in rep.notes] + ([""] if rep.notes else [])
     for n in sorted(set(rep.problems) | set(rep.on_top)):
         out.append("## The deck" if n == 0 else f"## Slide {n}")
@@ -1122,6 +1200,8 @@ def to_markdown(src: Path, rep: Report) -> str:
     if rep.advice:
         out += ["## Consistency (advice: differences between slides that may or may not be meant)", ""]
         out += [f"- {x}" for x in rep.advice] + [""]
+    if rep.unchecked:
+        out += ["## Not checked", ""] + [f"- {x}" for x in rep.unchecked] + [""]
     if rep.renders:
         out += ["Pictures of the slides to look at:", ""] + [f"- {p}" for p in rep.renders] + [""]
     return "\n".join(out)
@@ -1148,7 +1228,7 @@ def main(argv=None) -> int:
         rep.advice = consistency(Presentation(a.file), only)
     if a.json:
         print(json.dumps({"file": str(a.file), "engine": rep.engine, "slides": rep.slides,
-                          "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes,
+                          "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes, "unchecked": rep.unchecked,
                           "renders": rep.renders, "consistency": rep.advice}, ensure_ascii=False, indent=1))
     else:
         print(to_markdown(a.file, rep))

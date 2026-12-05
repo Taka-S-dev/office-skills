@@ -1272,6 +1272,47 @@ def deck_nothing_dropped(d: Path) -> None:
           levels == {"two": [0, 1, 2, 3, 4], "four": [0, 1, 2, 1, 0], "numbered": [0, 1, 0]}, str(levels))
 
 
+
+def pptx_check_scope(d: Path) -> None:
+    """pptx_check finds a line running out sideways from a box that does not wrap, and a table
+    whose cells' text makes it grow past its frame, estimated as well as measured; a short line
+    and a table that fits are not reported; and the status says how sizes were found and which
+    shapes it could not check (a chart's labels). Before, both overflows passed as OK."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    p = Presentation()
+    p.save(d / "scope_base.pptx")
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(d / "scope_base.pptx")
+        dk.add_slide(title="Wide")
+        sid = dk.add_text(1, "MMMMMMMMMMMMMMMMMMMM", [2, 5, 1, 2], size=18)
+        dk.shape(1, sid).text_frame.word_wrap = False
+        short = dk.add_text(1, "ok", [2, 9, 3, 2], size=18)
+        dk.shape(1, short).text_frame.word_wrap = False
+        dk.add_slide(title="Table")
+        dk.add_table(2, [["Header"], ["LONG TEXT " * 150]], box=[2, 4, 8, 2])
+        dk.add_slide(title="Fits")
+        dk.add_table(3, [["a", "b"], ["1", "2"]], box=[2, 4, 8, 2])
+        dk.add_chart(3, [["", "S"], ["x", 1], ["y", 2]], box=[12, 4, 10, 8])
+        dk.save(d / "scope.pptx", backup=False)
+    engines = ["estimate"] + (["office"] if have_powerpoint() else [])
+    for engine in engines:
+        o = run(EDIT / "pptx_check.py", d / "scope.pptx", "--engine", engine, expect_ok=False)
+        slides = {k: v for k, v in (part.split("\n", 1) for part in o.split("## Slide ")[1:])}
+        check(f"pptx_check ({engine}): a line wider than its unwrapped box and a table grown past its frame are "
+              "reported; what fits is not",
+              "Text wider than its box" in slides.get("1", "") and "(id %d)" % short not in slides.get("1", "")
+              # PowerPoint grows the frame on opening, so measured, the grown table runs off the slide
+              and ("Table grows past its frame" in slides.get("2", "") or "Off the slide: \"Table 2\"" in slides.get("2", ""))
+              and "3" not in slides, o)
+    o = run(EDIT / "pptx_check.py", d / "scope.pptx", "--engine", "estimate", expect_ok=False)
+    check("pptx_check status says sizes were estimated and names what was not checked",
+          "estimated from font widths" in o and "1 shape(s) not checked" in o
+          and "## Not checked" in o and "chart: its labels are not measured" in o, o)
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -2224,6 +2265,7 @@ def main() -> int:
         deck_compare_deleted(d)
         deck_references(d)
         deck_nothing_dropped(d)
+        pptx_check_scope(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
