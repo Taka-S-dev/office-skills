@@ -277,6 +277,33 @@ def pptx_power_open(paths: list[Path]) -> str:
     return r.stdout + r.stderr
 
 
+def pptx_replace_more(d: Path) -> None:
+    """pptx_replace reaches SmartArt (its data and the drawing PowerPoint shows, even split into
+    different runs) and chart titles, counting each SmartArt hit once."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+    rep = EDIT / "pptx_replace.py"
+    out = d / "objects_replaced.pptx"
+    o = run(rep, d / "objects.pptx", "--replace", "受付=窓口", "--out", out)
+    z = zipfile.ZipFile(out)
+    data, drawing = z.read("ppt/diagrams/data1.xml").decode(), z.read("ppt/diagrams/drawing1.xml").decode()
+    check("pptx_replace: SmartArt text changes in its data and in the drawing shown, counted once",
+          "1  '受付' -> '窓口'  [incl. smartart=1]" in o and "窓口" in data and "受付" not in data
+          and "窓口" in drawing and "受" not in drawing.replace("受付", ""), o)
+    cp = Presentation()
+    s = cp.slides.add_slide(cp.slide_layouts[5])
+    cd = CategoryChartData(); cd.categories = ["上期", "下期"]; cd.add_series("売上", (1, 2))
+    ch = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(2), Inches(6), Inches(4), cd).chart
+    ch.has_title = True
+    ch.chart_title.text_frame.text = "株式会社A の売上"
+    cp.save(d / "chart_title.pptx")
+    o = run(rep, d / "chart_title.pptx", "--replace", "株式会社A=株式会社B", "--no-backup")
+    t = Presentation(d / "chart_title.pptx").slides[0].shapes[1].chart.chart_title.text_frame.text
+    check("pptx_replace: a chart's title is replaced", t == "株式会社B の売上" and "[incl. chart=1]" in o, o + t)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1139,6 +1166,7 @@ def main() -> int:
         pptx_data(d)
         deck_api(d)
         pptx_animations(d)
+        pptx_replace_more(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

@@ -60,7 +60,7 @@ rather than guessing.
    |---|---|
    | Replace text in Word (body, tables, text boxes, header/footer, footnotes, run-spanning) | `python <skill>/scripts/docx_replace.py file.docx --replace "旧=新" --dry-run` then without `--dry-run` |
    | Same, as tracked changes the reader accepts or rejects in Word (変更履歴を残して) | `docx_replace.py file.docx --replace "旧=新" --track [--author 名前]` |
-   | Replace text in PowerPoint (slides, tables, groups, notes) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
+   | Replace text in PowerPoint (slides, tables, groups, notes, SmartArt, chart titles) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
    | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
    | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
    | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |

@@ -100,9 +100,14 @@ to reason about layout.
 **Placeholders differ by layout.** `slide.placeholders[1]` is the body on "Title and Content"
 but may not exist on "Title Only". Check `[(p.placeholder_format.idx, p.name) for p in slide.placeholders]`.
 
-**Charts** are data, not text: text replace does not reach their labels or numbers. Use
-`pptx_edit.py chart` (it calls `chart.replace_data`, keeping the chart's type and colours). A
-chart pasted as a picture cannot be updated; replace the picture. SmartArt is not supported.
+**Charts** are data, not text: their numbers, category names and series names live in the chart's
+data. Use `pptx_edit.py chart` (it calls `chart.replace_data`, keeping the chart's type and
+colours). `pptx_replace.py` reaches the chart's title and axis titles only. A chart pasted as a
+picture cannot be updated; replace the picture.
+
+**SmartArt keeps its text twice**: the data PowerPoint lays it out from, and a drawing it shows
+until the next layout. `pptx_replace.py` changes both; editing only the data leaves the old
+text on screen. Adding or removing SmartArt boxes is not supported.
 
 **Tables have no add-row or delete-row call.** `pptx_edit.py table` copies the last row for new
 rows, so borders and fonts match, and makes the frame as tall as its rows; text that wraps can

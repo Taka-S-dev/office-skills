@@ -722,6 +722,18 @@ prid = sl.part.relate_to(ppart, DGM_DATA_REL)
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 sl.shapes._spTree.append(pptx_parse(_smartart_frame("p", prid).replace(
     "<p:graphicFrame", f'<p:graphicFrame xmlns:p="{P_NS}" xmlns:a="{A_NS}"', 1).replace(' macro=""', "", 1)))
+# the drawing PowerPoint shows until it lays the SmartArt out again: the same text, split into
+# runs differently ("受" + "付"), as PowerPoint often stores it
+DSP_NS = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+dsp_xml = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><dsp:drawing xmlns:dsp="{DSP_NS}" xmlns:a="{A_NS}">'
+           '<dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/>'
+           + "".join(f'<dsp:sp modelId="{{0000000{k}-0000-0000-0000-000000000000}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/>'
+                     f'<dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr/><dsp:txBody><a:bodyPr/><a:lstStyle/><a:p>{runs}</a:p></dsp:txBody></dsp:sp>'
+                     for k, runs in enumerate(["<a:r><a:t>受</a:t></a:r><a:r><a:t>付</a:t></a:r>", "<a:r><a:t>審査</a:t></a:r>"]))
+           + "</dsp:spTree></dsp:drawing>")
+dpart2 = PptxPart(PptxURI("/ppt/diagrams/drawing1.xml"), "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+                  op_prs.part.package, dsp_xml.encode("utf-8"))
+sl.part.relate_to(dpart2, "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing")
 (out / "fig2.png").write_bytes(png)
 pic = sl.shapes.add_picture(str(out / "fig2.png"), Inches(5), Inches(4))
 pic._element.nvPicPr.cNvPr.set("descr", "承認フローの図")

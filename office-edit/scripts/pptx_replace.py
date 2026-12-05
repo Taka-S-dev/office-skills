@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Find-and-replace in a .pptx across slides, tables, grouped shapes and speaker notes.
+"""Find-and-replace in a .pptx across slides, tables, grouped shapes, speaker notes, SmartArt and
+chart titles.
 
 Formatting is kept (replacement takes the first matched run's style). Use --dry-run to see
 hit counts per pattern before writing.
@@ -57,6 +58,54 @@ def iter_text_frames(shapes):
                     yield cell.text_frame
 
 
+_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+# kind of part -> where its text shows; a SmartArt's text is kept twice: the data PowerPoint lays
+# out from, and the drawing it shows until the next layout. Both change; hits count once.
+_PARTS = {"/diagramData": "smartart", "/diagramDrawing": None, "/chart": "chart"}
+
+
+class _ARun:
+    """A DrawingML run <a:r> with the .text that _runs works on."""
+
+    def __init__(self, r):
+        self.r = r
+
+    @property
+    def text(self) -> str:
+        t = self.r.find(f"{{{_A}}}t")
+        return (t.text or "") if t is not None else ""
+
+    @text.setter
+    def text(self, value: str) -> None:
+        t = self.r.find(f"{{{_A}}}t")
+        if t is None:
+            t = self.r.makeelement(f"{{{_A}}}t", {})
+            self.r.append(t)
+        t.text = value
+
+
+def other_parts(slide):
+    """(where, part, root) for the slide's SmartArt and charts, which python-pptx's text frames
+    do not reach. Chart text is the title and axis titles; numbers and category names are data
+    (pptx_edit.py chart)."""
+    from lxml import etree
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+    for rel in slide.part.rels.values():
+        if rel.is_external:
+            continue
+        kind = next((k for k in _PARTS if rel.reltype.endswith(k)), None)
+        if kind is None:
+            continue
+        part = rel.target_part
+        root = part._element if hasattr(part, "_element") else etree.fromstring(part.blob, parser)
+        yield _PARTS[kind], part, root
+
+
+def paragraphs_in(root):
+    for p in root.iter(f"{{{_A}}}p"):
+        yield [_ARun(r) for r in p.findall(f"{{{_A}}}r")]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", type=Path)
@@ -86,25 +135,35 @@ def main(argv=None) -> int:
     only = parse_slides(opts.slides)
 
     totals = {old: 0 for old in pairs}
+    where = {old: {} for old in pairs}
     per_slide: dict[int, int] = {}
+    edited_parts = {}
     for n, slide in enumerate(prs.slides, start=1):
         if only and n not in only:
             continue
         frames = list(iter_text_frames(slide.shapes))
         if not opts.no_notes and slide.has_notes_slide:
             frames.append(slide.notes_slide.notes_text_frame)
-        for tf in frames:
-            for p in tf.paragraphs:
-                runs = list(p.runs)
-                for old, new in pairs.items():
-                    k = (find_in_runs(runs, old, opts.regex) if opts.dry_run
-                         else replace_in_runs(runs, old, new, opts.regex))
-                    totals[old] += k
-                    per_slide[n] = per_slide.get(n, 0) + k
+        groups = [("text", list(p.runs)) for tf in frames for p in tf.paragraphs]
+        for label, part, root in other_parts(slide):
+            if id(part) in edited_parts:
+                continue                     # a part two slides share is edited once
+            edited_parts[id(part)] = (part, root)
+            groups += [(label, runs) for runs in paragraphs_in(root)]
+        for label, runs in groups:
+            for old, new in pairs.items():
+                k = (find_in_runs(runs, old, opts.regex) if opts.dry_run
+                     else replace_in_runs(runs, old, new, opts.regex))
+                if label is None:
+                    continue                 # the SmartArt drawing: changed, counted with its data
+                totals[old] += k
+                where[old][label] = where[old].get(label, 0) + k
+                per_slide[n] = per_slide.get(n, 0) + k
 
     for old, n in totals.items():
         flag = "" if n else "   <-- not found"
-        print(f"  {n:4d}  {old!r} -> {pairs[old]!r}{flag}")
+        parts = ", ".join(f"{k}={v}" for k, v in where[old].items() if v and k != "text")
+        print(f"  {n:4d}  {old!r} -> {pairs[old]!r}" + (f"  [incl. {parts}]" if parts else "") + flag)
     if per_slide:
         print("  slides touched: " + ", ".join(f"{k}({v})" for k, v in sorted(per_slide.items()) if v))
 
@@ -117,11 +176,16 @@ def main(argv=None) -> int:
         bak = opts.file.with_suffix(opts.file.suffix + ".bak")
         shutil.copyfile(opts.file, bak)
         print(f"[pptx_replace] backup: {bak}")
+    from lxml import etree
+    for part, root in edited_parts.values():
+        if not hasattr(part, "_element"):
+            part._blob = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
     prs.save(target)
     print(f"[pptx_replace] wrote {target}")
     if any(not n for n in totals.values()):
-        print("[pptx_replace] some patterns were not found. Charts, SmartArt and text inside "
-              "images are not searchable; check with office-read if unexpected.")
+        print("[pptx_replace] some patterns were not found. Text inside pictures, a chart's numbers and "
+              "category names (pptx_edit.py chart) and embedded objects are not searched; check with "
+              "office-read if unexpected.")
     return 0
 
 
