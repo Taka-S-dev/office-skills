@@ -1008,6 +1008,10 @@ def pptx_structure(path: Path) -> list[str]:
     for el in prs.slides._sldIdLst:
         if el.get(R + "id") not in prs.part.rels:
             out.append(f"slide id {el.get('id')} points at no relationship")
+    targets = [prs.part.rels[el.get(R + "id")].target_ref for el in prs.slides._sldIdLst
+               if el.get(R + "id") in prs.part.rels]
+    if len(targets) != len(set(targets)):
+        out.append(f"two slides point at one slide file: {sorted(targets)}")
     for n, s in enumerate(prs.slides, start=1):
         parts = [(f"slide {n}", s.part)]
         if s.has_notes_slide:
@@ -1384,6 +1388,42 @@ def story_hidden(d: Path) -> None:
     o = run(EDIT / "pptx_review.py", d / "hidden.pptx", expect_ok=False)
     check("pptx_review reads the shown slides and says which are hidden",
           "Hidden slide(s) 3: left out" in o and "3. 予備" not in o and "4. 手順2" in o, o)
+
+
+
+def deck_saved_twice(d: Path) -> None:
+    """A deck saved, edited and saved again keeps its slides in order, none twice: python-pptx
+    remembers a relationship's target file name at the first save, so after the slides were
+    renamed the second save pointed slides at the wrong files."""
+    import io, contextlib
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    quiet = contextlib.redirect_stdout
+
+    p = Presentation()
+    for k in "ABCD":
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = k
+    p.save(d / "twice.pptx")
+    got = {}
+    for name, steps in (("move", [("move", 4, 1)]), ("add then move", [("add", "E", 1), ("move", 4, 1)]),
+                        ("delete then add", [("delete", "1"), ("add", "E", None)])):
+        with quiet(io.StringIO()):
+            dk = deck_mod.Deck(d / "twice.pptx")
+            dk.save(d / "twice_1.pptx", backup=False)
+            for op, *args in steps:
+                if op == "move":
+                    dk.move(*args)
+                elif op == "delete":
+                    dk.delete(*args)
+                else:
+                    dk.add_slide(title=args[0], at=args[1])
+            dk.save(d / "twice_2.pptx", backup=False)
+        got[name] = [s.shapes.title.text for s in Presentation(d / "twice_2.pptx").slides] + pptx_structure(d / "twice_2.pptx")
+    check("a deck saved, edited and saved again keeps its slides in order, none twice",
+          got == {"move": ["D", "A", "B", "C"], "add then move": ["C", "E", "A", "B", "D"],
+                  "delete then add": ["B", "C", "D", "E"]}, str(got))
+
 
 
 def deck_compare_deleted(d: Path) -> None:
@@ -2350,6 +2390,7 @@ def main() -> int:
         pptx_check_scope(d)
         picture_swap_look(d)
         story_hidden(d)
+        deck_saved_twice(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

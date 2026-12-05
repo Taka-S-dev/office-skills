@@ -334,6 +334,14 @@ def renumber_slides(prs) -> None:
     after the slide count, so after a deletion a new slide could take the name of one that is still
     there, and the saved file would hold two parts of one name."""
     prs.part.rename_slide_parts([el.get("{%s}id" % _NS["r"]) for el in prs.slides._sldIdLst])
+    # python-pptx remembers each relationship's target name and path the first time the deck is
+    # saved (lazy properties); after a rename that path is stale, and a second save would point two
+    # relationships at one file. Forget them, so the next save writes the names as they are now.
+    pkg = prs.part.package
+    for owner in [pkg, *pkg.iter_parts()]:
+        for rel in owner.rels.values() if hasattr(owner, "rels") else owner._rels.values():
+            for cached in ("target_partname", "target_ref"):
+                rel.__dict__.pop(cached, None)
 
 
 def _where(prs, part) -> str:
