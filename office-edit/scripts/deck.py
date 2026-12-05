@@ -1033,6 +1033,9 @@ class Deck:
                     grp = _groups_of(shp._element)
                     bl, bt, bw, bh = _slide_box(shp._element, grp) if grp else (shp.left, shp.top, shp.width, shp.height)
                     box = f"{bl / EMU_CM:.1f},{bt / EMU_CM:.1f} {bw / EMU_CM:.1f}x{bh / EMU_CM:.1f}"
+                    turn = _slide_turn(shp._element, grp) if grp else 0.0
+                    if round(turn) % 360:
+                        box += f" turned {turn:.0f}°"
                 else:
                     box = "?"
                 extra = ""
@@ -1347,27 +1350,33 @@ def _group_map(g):
 
 
 def _slide_box(el, groups) -> tuple[float, float, float, float]:
-    """A shape's box on the slide, through every group around it."""
+    """A shape's box on the slide (before its own turn), through every group around it, turned
+    and flipped groups included."""
     x = _xfrm_of(el)
     if x is None or x.find("a:off", _NS) is None:
         return (0, 0, 0, 0)
     off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
-    l, t, w, h = int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))
+    box = (int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy")))
     for g in groups:
-        ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
-        sx, sy = ex / (cw or 1), ey / (ch or 1)
-        l, t, w, h = ox + (l - cx) * sx, oy + (t - cy) * sy, w * sx, h * sy
-    return l, t, w, h
+        box, _ = pe.box_to_parent(box, 0.0, pe.group_frame(g))
+    return box
+
+
+def _slide_turn(el, groups) -> float:
+    """How far a shape is turned on the slide, its groups' turns included."""
+    x = _xfrm_of(el)
+    turn = int(x.get("rot", "0")) / 60000 if x is not None else 0.0
+    box = (0, 0, 0, 0)
+    for g in groups:
+        box, turn = pe.box_to_parent(box, turn, pe.group_frame(g))
+    return turn
 
 
 def _to_local(box, groups) -> tuple[float, float, float, float]:
     """A box on the slide in the coordinates of the innermost group (the reverse of _slide_box)."""
-    l, t, w, h = box
     for g in reversed(groups):                   # outermost first
-        ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
-        sx, sy = (cw or 1) / (ex or 1), (ch or 1) / (ey or 1)
-        l, t, w, h = cx + (l - ox) * sx, cy + (t - oy) * sy, w * sx, h * sy
-    return l, t, w, h
+        box = pe.box_from_parent(box, pe.group_frame(g))
+    return box
 
 
 def _refit_group(g) -> None:
@@ -1385,6 +1394,13 @@ def _refit_group(g) -> None:
     nx, ny = min(b[0] for b in boxes), min(b[1] for b in boxes)
     nw, nh = max(b[2] for b in boxes) - nx, max(b[3] for b in boxes) - ny
     ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
+    if (nx, ny, nw, nh) == (cx, cy, cw, ch):
+        return
+    frame = pe.group_frame(g)
+    if frame[8] % 360 or frame[9] or frame[10]:
+        # the group turns about its frame's centre: a new frame would move all its shapes
+        raise EditError("the shape would leave the frame of the turned or flipped group it is in; keep it "
+                        "inside, or ungroup the group in PowerPoint first")
     sx, sy = ex / (cw or 1), ey / (ch or 1)
     x = g.find("p:grpSpPr/a:xfrm", _NS)
     x.find("a:off", _NS).set("x", str(int(round(ox + (nx - cx) * sx))))

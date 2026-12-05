@@ -169,6 +169,68 @@ def sync_sections(prs) -> bool:
     return True
 
 
+# -- groups: where a shape inside one is on the slide ----------------------------------------------
+# A group places its shapes in its own coordinates (chOff, chExt), scales them to its box (off,
+# ext), then flips and turns everything about the box's centre. A shape's box here is its box
+# before its own turn, as PowerPoint stores it: the centre moves with the group, the size scales,
+# and the group's turn adds to the shape's.
+
+def group_frame(g) -> tuple:
+    """(off x, off y, ext cx, ext cy, chOff x, chOff y, chExt cx, chExt cy, turn in degrees,
+    flipped left-right, flipped upside down) of a <p:grpSp>."""
+    x = g.find("p:grpSpPr/a:xfrm", _NS)
+    if x is None:
+        return (0, 0, 1, 1, 0, 0, 1, 1, 0.0, False, False)
+    vals = {}
+    for tag, keys in (("off", ("x", "y")), ("ext", ("cx", "cy")), ("chOff", ("x", "y")), ("chExt", ("cx", "cy"))):
+        e = x.find(f"a:{tag}", _NS)
+        vals[tag] = [int(e.get(k, "0")) for k in keys] if e is not None else None
+    off, ext = vals["off"] or [0, 0], vals["ext"] or [1, 1]
+    choff, chext = vals["chOff"] or off, vals["chExt"] or ext
+    return (*off, *ext, *choff, *chext, int(x.get("rot", "0")) / 60000,
+            x.get("flipH") in ("1", "true"), x.get("flipV") in ("1", "true"))
+
+
+def _turn_point(x: float, y: float, cx: float, cy: float, deg: float) -> tuple[float, float]:
+    import math
+    a = math.radians(deg)
+    dx, dy = x - cx, y - cy
+    return cx + dx * math.cos(a) - dy * math.sin(a), cy + dx * math.sin(a) + dy * math.cos(a)
+
+
+def box_to_parent(box, turn: float, frame) -> tuple[tuple, float]:
+    """A box (left, top, width, height) and turn in a group's coordinates, in its parent's."""
+    ox, oy, ex, ey, cx, cy, cw, ch, rot, fh, fv = frame
+    sx, sy = ex / (cw or 1), ey / (ch or 1)
+    l, t, w, h = box
+    mx, my = ox + (l + w / 2 - cx) * sx, oy + (t + h / 2 - cy) * sy
+    gx, gy = ox + ex / 2, oy + ey / 2
+    if fh:
+        mx = 2 * gx - mx
+    if fv:
+        my = 2 * gy - my
+    if fh != fv:
+        turn = -turn                      # a mirror turns the other way
+    mx, my = _turn_point(mx, my, gx, gy, rot)
+    w, h = w * sx, h * sy
+    return (mx - w / 2, my - h / 2, w, h), (turn + rot) % 360
+
+
+def box_from_parent(box, frame) -> tuple:
+    """The reverse of box_to_parent for the box (a turn given on the slide is not changed)."""
+    ox, oy, ex, ey, cx, cy, cw, ch, rot, fh, fv = frame
+    sx, sy = ex / (cw or 1), ey / (ch or 1)
+    l, t, w, h = box
+    gx, gy = ox + ex / 2, oy + ey / 2
+    mx, my = _turn_point(l + w / 2, t + h / 2, gx, gy, -rot)
+    if fh:
+        mx = 2 * gx - mx
+    if fv:
+        my = 2 * gy - my
+    w, h = w / (sx or 1), h / (sy or 1)
+    return (cx + (mx - ox) / (sx or 1) - w / 2, cy + (my - oy) / (sy or 1) - h / 2, w, h)
+
+
 def find_shape(slide, sel: str):
     """A shape by id, exact name, "title" or "ph:N"; groups are searched too."""
     from pptx.enum.shapes import MSO_SHAPE_TYPE

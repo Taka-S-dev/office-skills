@@ -244,33 +244,27 @@ def collect(slide, n: int) -> list[Item]:
     mapped through the group's transform)."""
     out: list[Item] = []
 
-    def walk(shapes, tf, group_id):
+    from pptx_edit import box_to_parent, group_frame
+
+    def walk(shapes, frames, group_id):
         from pptx.enum.shapes import MSO_SHAPE_TYPE
         for sh in shapes:
             if _hidden(sh):
                 continue
             if sh.left is None or sh.width is None:
                 continue
-            l, t = tf(sh.left, sh.top)
-            r, b = tf(sh.left + sh.width, sh.top + sh.height)
-            box = Box(l / EMU_PT, t / EMU_PT, (r - l) / EMU_PT, (b - t) / EMU_PT)
             if sh.shape_type == MSO_SHAPE_TYPE.GROUP:
-                x = sh._element.grpSpPr.find("a:xfrm", _NS)
-                off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
-                coff, cext = x.find("a:chOff", _NS), x.find("a:chExt", _NS)
-                ox, oy, ex, ey = int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))
-                cx, cy = int(coff.get("x")), int(coff.get("y"))
-                cw, ch = int(cext.get("cx")) or 1, int(cext.get("cy")) or 1
-
-                def child(x_, y_, tf=tf, ox=ox, oy=oy, ex=ex, ey=ey, cx=cx, cy=cy, cw=cw, ch=ch):
-                    return tf(ox + (x_ - cx) * ex / cw, oy + (y_ - cy) * ey / ch)
-                walk(sh.shapes, child, group_id or sh.shape_id)
+                walk(sh.shapes, [group_frame(sh._element)] + frames, group_id or sh.shape_id)
                 continue
+            b, rot = (sh.left, sh.top, sh.width, sh.height), float(getattr(sh, "rotation", 0.0) or 0.0)
+            for f in frames:                     # innermost group first: turned and flipped groups too
+                b, rot = box_to_parent(b, rot, f)
+            box = Box(*(v / EMU_PT for v in b))
             text = sh.text_frame.text if sh.has_text_frame else ""
             out.append(Item(n, sh.shape_id, sh.name or "", _kind(sh), box, text=text, group=group_id,
-                            frame=_frame_drawn(sh), rot=float(getattr(sh, "rotation", 0.0) or 0.0)))
+                            frame=_frame_drawn(sh), rot=rot))
             out[-1]._shape = sh
-    walk(slide.shapes, lambda x, y: (x, y), 0)
+    walk(slide.shapes, [], 0)
     return out
 
 

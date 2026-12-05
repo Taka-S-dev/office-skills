@@ -1559,6 +1559,45 @@ def edit_invariants(d: Path) -> None:
 
 
 
+def groups_turned(d: Path) -> None:
+    """A shape in a group that is turned is checked where it is drawn (before, the group's
+    turn was left out, so a picture past the slide's top edge passed as OK), and placed where
+    asked inside the group; a move out of the turned group's frame is refused."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.util import Cm
+    from PIL import Image
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_edit as pe
+    quiet = contextlib.redirect_stdout
+
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    g = s.shapes.add_group_shape()
+    Image.new("RGB", (1000, 100), "red").save(d / "long.png")
+    g.shapes.add_picture(str(d / "long.png"), Cm(0.2), Cm(1), Cm(10), Cm(1))
+    box = g.shapes.add_textbox(Cm(0.2), Cm(2.5), Cm(2), Cm(1))
+    box.text = "in group"
+    g.rotation = 90
+    p.save(d / "turned.pptx")
+    o = run(EDIT / "pptx_check.py", d / "turned.pptx", "--engine", "estimate", expect_ok=False)
+    where = lambda k: deck_mod._slide_box(k.shape(1, box.shape_id)._element, deck_mod._groups_of(k.shape(1, box.shape_id)._element))
+    with quiet(io.StringIO()):
+        dk = deck_mod.Deck(d / "turned.pptx")
+        l0, t0 = where(dk)[:2]
+        dk.place(1, box.shape_id, top=t0 / 360000 + 2)         # down the turned group, still inside it
+        try:
+            dk.place(1, box.shape_id, left=20)                   # out of the group's frame
+            refused = ""
+        except pe.EditError as e:
+            refused = str(e)
+    gb = where(dk)
+    check("a shape in a turned group is checked where it is drawn (past the top edge) and placed where asked "
+          "inside it; a move out of the turned group's frame is refused",
+          "past the top edge" in o and abs(gb[0] - l0) < 400 and abs((gb[1] - t0) / 360000 - 2) < 0.01
+          and "turned or flipped group" in refused, o + str([v / 360000 for v in gb]) + refused)
+
 
 def deck_saved_twice(d: Path) -> None:
     """A deck saved, edited and saved again keeps its slides in order, none twice: python-pptx
@@ -2560,6 +2599,7 @@ def main() -> int:
         picture_swap_look(d)
         story_hidden(d)
         edit_invariants(d)
+        groups_turned(d)
         deck_saved_twice(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
