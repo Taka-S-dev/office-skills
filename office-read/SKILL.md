@@ -236,7 +236,10 @@ on a copy of the file to let Excel/LibreOffice fill them in.
 5c. **"What changed since the last version?"** Use `scripts/office_diff.py old new`. It prints
    only the differences with their addresses: changed, added and removed cells per sheet
    (values and formulas separately), text-box changes, and a line diff per paragraph, slide or
-   page for docx / pptx / pdf. Exit code 1 means differences exist, 0 means identical. This is
+   page for docx / pptx / pdf. For pptx a second section lists how shapes changed in look: a
+   picture's image, crop or rotation, position and size, fill or outline, text formatting and
+   link targets, matched by slide and shape id so a moved slide is still compared with itself.
+   Exit code 1 means differences exist, 0 means identical. This is
    also the fastest way to verify an edit: diff the backup against the result.
 
    ```bash

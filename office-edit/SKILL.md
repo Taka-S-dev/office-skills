@@ -109,7 +109,8 @@ rather than guessing.
 
 5. **Verify after saving.** Run office-read's `scripts/office_diff.py <backup> <result>`: it lists
    every changed cell, paragraph or slide, so unintended changes (a dropped text box, a shifted
-   formula) show up next to the intended ones. Then check:
+   formula) show up next to the intended ones; for a deck it also lists changes in how shapes
+   look (a picture's image or crop, a position, a fill, text formatting, a link). Then check:
    - the sheets / headings / slide count match the original plus your intended change,
    - for Excel, `recalc.py` reports no `#REF!` / `#DIV/0!` / `#NAME?`,
    - for PowerPoint, `pptx_check.py` reports no problems. python-pptx never lays text out

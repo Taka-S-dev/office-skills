@@ -1315,7 +1315,8 @@ def pptx_check_scope(d: Path) -> None:
 
 def picture_swap_look(d: Path) -> None:
     """Swapping a picture keeps how it is shown: its crop, rotation, flip, outline, alt text and
-    id (so animations and connectors stay on it); before, all of these went back to nothing."""
+    id (so animations and connectors stay on it); before, all of these went back to nothing.
+    office_diff then reports the new image and the moved box, where it said no differences."""
     import io, contextlib
     from pptx import Presentation
     from pptx.util import Cm, Pt
@@ -1344,7 +1345,9 @@ def picture_swap_look(d: Path) -> None:
           len(got) == 1 and new.shape_id == pic.shape_id and abs(new.crop_left - 0.2) < 0.001 and new.rotation == 30
           and xfrm.get("flipH") == "1" and new.line.width == Pt(3) and descr == "青い図"
           and new.image.blob == (d / "swap_b.png").read_bytes(), buf.getvalue())
-
+    o = run(ROOT / "office-read" / "scripts" / "office_diff.py", d / "swap.pptx", d / "swap_out.pptx", expect_ok=False)
+    check("office_diff reports a swapped picture though no text changed",
+          "in how they look" in o and "picture (image file)" in o and "No differences" not in o, o)
 
 
 def deck_compare_deleted(d: Path) -> None:
