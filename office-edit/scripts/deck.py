@@ -68,7 +68,8 @@ except AttributeError:
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pptx_edit as pe  # noqa: E402
-from pptx_edit import EMU_CM, EditError, _NS, find_shape, section_list, slide_numbers, sync_sections  # noqa: E402
+from pptx_edit import (EMU_CM, EditError, _NS, find_shape, renumber_slides, section_list, slide_numbers,  # noqa: E402
+                       sync_sections)
 
 _SKIP_REL = ("/slideLayout", "/notesSlide", "/comments", "/slide")   # handled separately or dropped
 
@@ -886,6 +887,7 @@ class Deck:
                 print(f"[deck] backup: {bak}")
         if sync_sections(self.prs):
             print("[deck] sections updated to follow the slides")
+        renumber_slides(self.prs)                # no two slide files of one name in the saved deck
         try:
             self.prs.save(target)
         except PermissionError:

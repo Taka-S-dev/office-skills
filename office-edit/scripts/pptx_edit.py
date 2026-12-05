@@ -328,6 +328,13 @@ def cmd_move(prs, a) -> bool:
     return True
 
 
+def renumber_slides(prs) -> None:
+    """Name the slide files slide1.xml, slide2.xml ... in slide order. python-pptx names a new slide
+    after the slide count, so after a deletion a new slide could take the name of one that is still
+    there, and the saved file would hold two parts of one name."""
+    prs.part.rename_slide_parts([el.get("{%s}id" % _NS["r"]) for el in prs.slides._sldIdLst])
+
+
 def cmd_delete(prs, a) -> bool:
     nums = sorted(set(slide_numbers(a.slides, len(prs.slides))), reverse=True)
     if len(nums) >= len(prs.slides):
@@ -339,6 +346,7 @@ def cmd_delete(prs, a) -> bool:
         lst.remove(el)
         # dropping the relationship drops the slide part (and its notes) from the saved file
         prs.part.drop_rel(el.get(rid))
+    renumber_slides(prs)
     print(f"[pptx_edit] deleted slide(s) {', '.join(map(str, sorted(nums)))}")
     return True
 
@@ -968,6 +976,7 @@ def main(argv=None) -> int:
     _backup(a, target)
     if sync_sections(prs):
         print("[pptx_edit] sections updated to follow the slides")
+    renumber_slides(prs)
     prs.save(target)
     print(f"[pptx_edit] wrote {target}; check it with pptx_check.py")
     return 0

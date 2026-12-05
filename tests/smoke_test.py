@@ -982,6 +982,141 @@ def deck_sections_follow(d: Path) -> None:
         check("PowerPoint opens a deck whose sections followed a delete", "OK" in o, o)
 
 
+def pptx_structure(path: Path) -> list[str]:
+    """What makes a saved deck broken or untidy inside, read from the file itself and not through
+    the scripts under test: every slide id unique and every slide reference resolving, every r:id
+    in a slide and its notes pointing at a relationship that exists, shape ids unique per slide,
+    each notes page pointing back at its own slide, sections naming each slide exactly once, no
+    web link nothing uses, and no part name twice in the zip."""
+    import collections
+    from pptx import Presentation
+    R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+    out = []
+    names = zipfile.ZipFile(path).namelist()
+    out += [f"part {n} twice in the zip" for n, c in collections.Counter(names).items() if c > 1]
+    prs = Presentation(path)
+    ids = [el.get("id") for el in prs.slides._sldIdLst]
+    if len(ids) != len(set(ids)):
+        out.append(f"slide ids repeat: {ids}")
+    for el in prs.slides._sldIdLst:
+        if el.get(R + "id") not in prs.part.rels:
+            out.append(f"slide id {el.get('id')} points at no relationship")
+    for n, s in enumerate(prs.slides, start=1):
+        parts = [(f"slide {n}", s.part)]
+        if s.has_notes_slide:
+            parts.append((f"notes of slide {n}", s.notes_slide.part))
+            back = [r.target_part for r in s.notes_slide.part.rels.values() if r.reltype.endswith("/slide")]
+            if back != [s.part]:
+                out.append(f"notes of slide {n} point at another slide")
+        for label, part in parts:
+            for el in part._element.iter():
+                for k, v in el.attrib.items():
+                    if k.startswith(R) and v not in part.rels:
+                        out.append(f"{label}: {k[len(R):]}={v} has no relationship")
+            used = {v for el in part._element.iter() for k, v in el.attrib.items() if k.startswith(R)}
+            for rid, rel in part.rels.items():
+                if rel.reltype.endswith("/hyperlink") and rid not in used:
+                    out.append(f"{label}: web link {rel.target_ref} that nothing uses")
+        shape_ids = [c.get("id") for c in s._element.iter(P + "cNvPr")]
+        if len(shape_ids) != len(set(shape_ids)):
+            out.append(f"slide {n}: shape ids repeat")
+    listed = [x.get("id") for x in prs.part._element.iter(P14 + "sldId")]
+    if list(prs.part._element.iter(P14 + "sectionLst")) and sorted(listed) != sorted(ids):
+        out.append(f"sections list {sorted(listed)} but the slides are {sorted(ids)}")
+    return out
+
+
+def deck_combined_edits(d: Path) -> None:
+    """Edits in many combinations, each saved and checked for what breaks a deck inside: the
+    kind of fault that a test of one edit at a time does not see (a reversed range, a link left
+    behind, a section naming a deleted slide were all found this way)."""
+    import io, contextlib, random
+    from pptx import Presentation
+    from pptx.util import Pt
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    base = Presentation()
+    for k in range(6):
+        s = base.slides.add_slide(base.slide_layouts[1])
+        s.shapes.title.text = f"Slide {k + 1}"
+        s.placeholders[1].text = f"body {k + 1}"
+        s.notes_slide.notes_text_frame.text = f"note {k + 1}"
+    base.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].hyperlink.address = "https://one.example/"
+    tbl = base.slides[2].shapes.add_table(2, 2, Pt(40), Pt(300), Pt(300), Pt(60)).table
+    tbl.cell(1, 1).text = "cell"
+    tbl.cell(1, 1).text_frame.paragraphs[0].runs[0].hyperlink.address = "https://cell.example/"
+    src = d / "combo_base.pptx"
+    base.save(src)
+    other = Presentation()
+    for t in ("From A", "From B"):
+        other.slides.add_slide(other.slide_layouts[1]).shapes.title.text = t
+    other_path = d / "combo_other.pptx"
+    other.save(other_path)
+
+    def step(dk, rnd):
+        count = len(dk.prs.slides)
+        op = rnd.choice(["delete", "duplicate", "move", "add", "insert", "text", "link", "table", "paste",
+                         "sections", "notes"])
+        n = rnd.randint(1, count)
+        if op == "delete" and count > 2:
+            dk.delete(str(n))
+        elif op == "duplicate":
+            dk.duplicate(n)
+        elif op == "move" and count > 1:
+            dk.move(n, rnd.randint(1, count))
+        elif op == "add":
+            dk.add_slide(title="Added", body="added body", at=rnd.randint(1, count + 1))
+        elif op == "insert":
+            dk.insert_from(other_path, slides=str(rnd.randint(1, 2)), at=rnd.randint(1, count + 1))
+        elif op == "text":
+            dk.text(n, "title", "Plain title")
+        elif op == "link":
+            dk.text(n, "title", f"[Linked {n}](https://new{n}.example/)")
+        elif op == "table":
+            frames = [sh for sh in dk.slide(n).shapes if sh.has_table]
+            if frames:
+                dk.table(n, str(frames[0].shape_id), [["h", "h2"], ["x", "y"]])
+        elif op == "paste":
+            dk.paste_shapes(n, src, from_slide=3, box=[2, 2, 10, 6])
+        elif op == "sections" and count >= 2:
+            dk.sections([("First", 1), ("Rest", rnd.randint(2, count))])
+        elif op == "notes":
+            dk.notes(n, "new note")
+        return op
+
+    with contextlib.redirect_stdout(io.StringIO()):      # the plain case behind the first finding
+        dk = deck_mod.Deck(src)
+        dk.delete("2")
+        dk.add_slide(title="After a delete")
+        dk.save(d / "combo_named.pptx", backup=False)
+    names = zipfile.ZipFile(d / "combo_named.pptx").namelist()
+    check("deck: a slide added after a delete gets a file name of its own (no part twice in the zip)",
+          len(names) == len(set(names)) and not pptx_structure(d / "combo_named.pptx"),
+          str(pptx_structure(d / "combo_named.pptx")))
+    problems, ops_run = [], 0
+    for seed in range(25):
+        rnd = random.Random(seed)
+        with contextlib.redirect_stdout(io.StringIO()):
+            dk = deck_mod.Deck(src)
+            dk.sections([("A", 1), ("B", 3), ("C", 5)])
+            done = []
+            for _ in range(8):
+                done.append(step(dk, rnd))
+                ops_run += 1
+            out = d / f"combo_{seed}.pptx"
+            dk.save(out, backup=False)
+        found = pptx_structure(out)
+        if found:
+            problems.append(f"seed {seed} {done}: {found[:3]}")
+    check(f"deck: {ops_run} edits in 25 random sequences leave no broken or dangling structure",
+          not problems, "\n".join(problems[:4]))
+    if have_powerpoint():
+        o = pptx_power_open([d / "combo_0.pptx", d / "combo_7.pptx", d / "combo_19.pptx"])
+        check("PowerPoint opens decks made by random edit sequences", o.count("OK") == 3, o)
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -1932,6 +2067,7 @@ def main() -> int:
         deck_relink(d)
         deck_sections_follow(d)
         deck_compare_deleted(d)
+        deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")
