@@ -588,6 +588,40 @@ def pptx_rotation(d: Path) -> None:
               "Off the slide" in o and "Text does not fit" not in o and "measured by PowerPoint" in o, o)
 
 
+def pptx_font_learning(d: Path) -> None:
+    """Fonts the width table lacks are measured once in PowerPoint and remembered, so the next
+    estimate uses them; without PowerPoint the remembered widths are still read."""
+    sys.path.insert(0, str(EDIT))
+    import pptx_check as pc
+    from pptx import Presentation
+    from pptx.util import Pt, Cm
+    cache = d / "font-cache.json"
+    os.environ["OFFICE_EDIT_FONT_CACHE"] = str(cache)
+    pc._learned.data = None
+    try:
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        tb = s.shapes.add_textbox(Cm(2), Cm(2), Cm(9), Cm(3))
+        r = tb.text_frame.paragraphs[0].add_run()
+        r.text, r.font.size, r.font.name = "Revenue grew 12%", Pt(16), "Bahnschrift"
+        path = d / "font_unknown.pptx"
+        prs.save(path)
+        check("fonts_in lists the typefaces a deck names", "Bahnschrift" in pc.fonts_in(Presentation(path)), "")
+        cache.write_text('{"社内フォント": [0.6, 0.7, 0.6, 0.3, 1.0, 1.0, 1.0, 0.5]}', encoding="utf-8")
+        pc._learned.data = None
+        check("remembered widths are used for a font the table lacks", pc.char_em("a", "社内フォント", None) == 0.6, "")
+        if have_powerpoint():
+            got = pc.learn_fonts(Presentation(path))
+            pc._learned.data = None
+            again = pc.learn_fonts(Presentation(path))
+            check("a font the table lacks is measured in PowerPoint once, then remembered",
+                  got == ["Bahnschrift"] and again == [] and "bahnschrift" in cache.read_text(encoding="utf-8")
+                  and pc.char_em("a", "Bahnschrift", None) != pc._UNKNOWN[0], str(got) + str(again))
+    finally:
+        os.environ["OFFICE_EDIT_FONT_CACHE"] = str(d / "font-widths.json")
+        pc._learned.data = None
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -779,6 +813,7 @@ def pptx_layout(d: Path) -> None:
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         d = Path(td)
+        os.environ["OFFICE_EDIT_FONT_CACHE"] = str(d / "font-widths.json")   # not the user's cache
         run(ROOT / "tests" / "make_samples.py", d)
         xlsx, docx, pptx, csv = d / "sample.xlsx", d / "sample.docx", d / "sample.pptx", d / "sample.csv"
 
@@ -1464,6 +1499,7 @@ def main() -> int:
         deck_keep_design(d)
         deck_autofit(d)
         pptx_rotation(d)
+        pptx_font_learning(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

@@ -482,7 +482,113 @@ _UNKNOWN = tuple(round(v * 1.04, 3) for v in FONT_WIDTHS["游ゴシック"])
 def _widths(font: str | None) -> tuple:
     if not font:            # the theme leaves it to Office: Yu Gothic in current Japanese Office
         return FONT_WIDTHS["游ゴシック"]
-    return FONT_WIDTHS.get(font.strip().lower(), _UNKNOWN)
+    key = font.strip().lower()
+    return FONT_WIDTHS.get(key) or _learned().get(key) or _UNKNOWN
+
+
+# -- fonts not in the table: measured once in PowerPoint and remembered --------------------------
+
+_SAMPLES = ("revenuegrewyearonyeardrivenbynewcustomersandbetterservice", "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "01234567890123456789", "a a a a a a a a a a a a a a a a a a a a a", "aaaaaaaaaaaaaaaaaaaaa",
+            "当社売上前年比増加新規顧客獲得改善寄与", "あいうえおかきくけこさしすせそアイウエオ", "、。（）「」・：", ".,()-/:%")
+
+
+def _cache_file() -> Path:
+    import os
+    if os.environ.get("OFFICE_EDIT_FONT_CACHE"):          # tests keep their own
+        return Path(os.environ["OFFICE_EDIT_FONT_CACHE"])
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".cache")
+    return Path(base) / "office-edit" / "font-widths.json"
+
+
+def _learned() -> dict:
+    cache = getattr(_learned, "data", None)
+    if cache is None:
+        try:
+            cache = {k: tuple(v) for k, v in json.loads(_cache_file().read_text(encoding="utf-8")).items()}
+        except (OSError, ValueError):
+            cache = {}
+        _learned.data = cache
+    return cache
+
+
+def fonts_in(prs) -> set[str]:
+    """Typefaces a deck names: the theme's, and those set on text in its slides, layouts and masters."""
+    names = set()
+    parts = [s.part for s in prs.slides] + [l.part for m in prs.slide_masters for l in m.slide_layouts] \
+        + [m.part for m in prs.slide_masters]
+    for part in parts:
+        for tag in ("latin", "ea"):
+            for e in part._element.iter(f"{{{_NS['a']}}}{tag}"):
+                t = (e.get("typeface") or "").strip()
+                if t and not t.startswith("+"):
+                    names.add(t)
+    for m in prs.slide_masters:
+        try:
+            names.update(v for v in _theme_fonts_of(m).values() if v)
+        except Exception:
+            pass
+    return names
+
+
+def learn_fonts(prs) -> list[str]:
+    """Measure, in PowerPoint, the fonts of this deck that the width table does not have, and
+    remember them for later runs. Returns the fonts measured; [] without PowerPoint."""
+    unknown = sorted(f for f in fonts_in(prs) if f.lower() not in FONT_WIDTHS and f.lower() not in _learned())
+    if not unknown or not _office.available():
+        return []
+    import tempfile
+    from pptx import Presentation
+    from pptx.enum.text import MSO_AUTO_SIZE
+    from pptx.util import Cm, Pt
+    deck = Presentation()
+    keys, slide, k = [], None, 0
+    for font in unknown:
+        for i, text in enumerate(_SAMPLES):
+            if k % 25 == 0:
+                slide = deck.slides.add_slide(deck.slide_layouts[6])
+            tb = slide.shapes.add_textbox(Cm(0.2), Cm(0.2 + (k % 25) * 0.7), Cm(45), Cm(1))
+            tf = tb.text_frame
+            tf.word_wrap, tf.auto_size = False, MSO_AUTO_SIZE.NONE
+            r = tf.paragraphs[0].add_run()
+            r.text, r.font.size, r.font.name = text, Pt(20), font
+            rpr = r._r.get_or_add_rPr()
+            rpr.append(rpr.makeelement(f"{{{_NS['a']}}}ea", {"typeface": font}))
+            keys.append((len(deck.slides), tb.shape_id, font, i))
+            k += 1
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "fonts.pptx"
+        deck.save(path)
+        measured, _ = measure_powerpoint(path, None, None)
+    if not measured:
+        return []
+    widths = {}
+    for n, sid, font, i in keys:
+        d = measured[0].get((n, sid))
+        if d and "tw" in d:
+            widths.setdefault(font, {})[i] = float(d["tw"]) / 20
+    learned = _learned()
+    done = []
+    for font, w in widths.items():
+        if len(w) < len(_SAMPLES):
+            continue
+        a = w[4] / len(_SAMPLES[4])
+        space = (w[3] - _SAMPLES[3].count("a") * a) / _SAMPLES[3].count(" ")
+        learned[font.lower()] = (round(w[0] / len(_SAMPLES[0]), 3), round(w[1] / 26, 3), round(w[2] / 20, 3),
+                                 round(max(space, 0.1), 3), round(w[5] / len(_SAMPLES[5]), 3),
+                                 round(w[6] / len(_SAMPLES[6]), 3), round(w[7] / len(_SAMPLES[7]), 3),
+                                 round(w[8] / len(_SAMPLES[8]), 3))
+        done.append(font)
+    if done:
+        f = _cache_file()
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(learned, ensure_ascii=False, indent=0), encoding="utf-8")
+            tmp.replace(f)
+        except OSError:
+            pass
+    return done
 
 
 def _char_class(c: str) -> int | None:
@@ -576,6 +682,21 @@ def wrap_lines(pieces, line_w: float, start: float, wrap: bool) -> tuple[int, fl
             widest, lines, w = line_w, lines + 1, w - line_w
         x += w
     return lines, max(widest, x)
+
+
+def _theme_fonts_of(master) -> dict:
+    from lxml import etree
+    theme = next(r.target_part for r in master.part.rels.values() if r.reltype.endswith("/theme"))
+    root = etree.fromstring(theme.blob, etree.XMLParser(resolve_entities=False, no_network=True))
+    out = {}
+    for kind, tag in (("mn", "minorFont"), ("mj", "majorFont")):
+        f = root.find(f".//a:fontScheme/a:{tag}", _NS)
+        if f is None:
+            continue
+        lat, ea = f.find("a:latin", _NS), f.find("a:ea", _NS)
+        out[f"+{kind}-lt"] = lat.get("typeface") if lat is not None else None
+        out[f"+{kind}-ea"] = ea.get("typeface") if ea is not None and ea.get("typeface") else None
+    return out
 
 
 def _theme_fonts(sh) -> dict:
@@ -802,6 +923,10 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
         items += collect(slide, n)
     rep = Report(engine="estimate", slides=len(prs.slides), width=width, height=height)
     measured = None
+    if engine == "estimate" and _office.available():
+        learned = learn_fonts(prs)     # PowerPoint is here: measure the fonts the table lacks once
+        if learned:
+            rep.notes.append("measured in PowerPoint and remembered: " + ", ".join(learned))
     if engine in ("auto", "office") and _office.available():
         if render:
             render.mkdir(parents=True, exist_ok=True)

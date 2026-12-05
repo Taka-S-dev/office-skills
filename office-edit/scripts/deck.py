@@ -562,11 +562,22 @@ class Deck:
         measures with PowerPoint)."""
         pe.fit_by_estimate(self.prs, slide, self.shape(slide, shape), min_size)
 
+    def learn_fonts(self) -> list[str]:
+        """Measure in PowerPoint (where installed) the deck's fonts the width table lacks, once per
+        deck, so estimates of those fonts are as close as for the common ones."""
+        if getattr(self, "_fonts_learned", None) is None:
+            import pptx_check as pc
+            self._fonts_learned = pc.learn_fonts(self.prs)
+            if self._fonts_learned:
+                print(f"[deck] fonts measured in PowerPoint and remembered: {', '.join(self._fonts_learned)}")
+        return self._fonts_learned
+
     def fit_all(self, slides=None, min_size: float = 12) -> list[str]:
         """Make every text that does not fit its box fit: a box set to grow with its text grows (as
         PowerPoint would on the next edit), any other text gets smaller a point at a time, never
         below min_size. Estimated, so it runs anywhere; check() afterwards measures with
         PowerPoint where it is installed. Returns what changed."""
+        self.learn_fonts()
         import io
         import contextlib
         import pptx_check as pc
@@ -617,6 +628,7 @@ class Deck:
         """The largest empty rectangle on the slide, [left, top, width, height] in cm, inside the
         margins and below the title: where a new picture, table or note can go without covering
         anything. Empty placeholders count as empty (they do not show in the slideshow)."""
+        self.learn_fonts()
         import pptx_check as pc
         step = 0.25
         sw, sh_ = self.prs.slide_width / EMU_CM, self.prs.slide_height / EMU_CM
@@ -688,6 +700,7 @@ class Deck:
         """A map of the deck for planning edits: per slide its layout, each shape with id, kind,
         box in cm, font size and text, the problems the layout check finds, and the largest empty
         area. Returns the text (and prints it)."""
+        self.learn_fonts()
         import pptx_check as pc
         nums = slide_numbers(str(slides), len(self.prs.slides)) if slides else range(1, len(self.prs.slides) + 1)
         rep = self.check(slides=",".join(map(str, nums)), engine="estimate", quiet=True)
