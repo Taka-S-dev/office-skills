@@ -62,7 +62,7 @@ rather than guessing.
    | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
    | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
    | PowerPoint: set a shape's text keeping the template's formatting (two spaces of indent = one bullet level; `--markup` reads `**bold**`, `*italic*`, links and `1. ` numbering) | `pptx_edit.py deck.pptx text 3 --shape ph:1 --file lines.txt` |
-   | PowerPoint: place a picture inside a shape's box or a box in cm, or swap a picture, proportions kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` |
+   | PowerPoint: place a picture inside a shape's box or a box in cm, proportions kept; or swap a picture's image (写真を差し替えて), its box, crop, rotation, outline and effects kept | `pptx_edit.py deck.pptx picture 3 chart.png --into 5` / `--box 2,4,12,7` / `--replace 6` (`--refit` to fit the new picture in the box at its own proportions instead) |
    | PowerPoint: shrink a shape's text until it fits | `pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]` |
    | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
@@ -197,7 +197,7 @@ Pick the way in that fits:
 | `duplicate(n, to)`, `delete("5,7")`, `move(n, to)` | as in pptx_edit |
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
-| `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape, alt=...)` | proportions kept; `alt` is what a screen reader says (代替テキスト; in an outline, the text in `![...]`) |
+| `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape, alt=..., refit=False)` | proportions kept; `replace` swaps the image and keeps how the picture is shown; `alt` is what a screen reader says (代替テキスト; in an outline, the text in `![...]`) |
 | `sections([(name, first slide), ...])` | PowerPoint's sections in the slide list (an outline makes one at each `#` heading); `sections()` reads them |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |

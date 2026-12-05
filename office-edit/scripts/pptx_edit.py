@@ -18,7 +18,8 @@ Usage:
     pptx_edit.py deck.pptx text 3 --shape 4 --file lines.txt        # two spaces of indent = one level
     pptx_edit.py deck.pptx picture 3 chart.png --into 5               # fit inside shape 5's box
     pptx_edit.py deck.pptx picture 3 chart.png --box 2,4,12,7         # left,top,width,height in cm
-    pptx_edit.py deck.pptx picture 3 new.png --replace 6              # swap the picture, same box
+    pptx_edit.py deck.pptx picture 3 new.png --replace 6              # swap the image, its look kept
+    pptx_edit.py deck.pptx picture 3 new.png --replace 6 --refit      # new picture fitted in the box
     pptx_edit.py deck.pptx fit 3 --shape 4 [--min-size 10]            # shrink text until it fits
     pptx_edit.py deck.pptx chart 4 --shape 4 --show                   # the chart's data as CSV
     pptx_edit.py deck.pptx chart 4 --shape 4 --data sales.csv         # new categories / series / values
@@ -897,12 +898,77 @@ def _fit(img: Path, l: int, t: int, w: int, h: int) -> tuple[int, int, int, int]
     return l + (w - nw) // 2, t + (h - nh) // 2, nw, nh
 
 
+def _swap_image(slide, pic, img: Path) -> str:
+    """Put a new image into an existing picture, keeping everything else about it. When the new
+    image has other proportions than the old, it is cropped (evenly, from the middle) to the
+    proportions the picture shows, so it is not stretched. Returns what was done to the crop."""
+    from PIL import Image
+    blip = pic._element.find(".//a:blip", _NS)
+    if blip is None:
+        raise EditError("the picture holds no image to swap; use --refit")
+    rid_attr = "{%s}embed" % _NS["r"]
+    old_rid = blip.get(rid_attr)
+    old_part = slide.part.rels[old_rid].target_part if old_rid in slide.part.rels else None
+    _, new_rid = slide.part.get_or_add_image_part(str(img))
+    blip.set(rid_attr, new_rid)
+    with Image.open(img) as im:
+        nw, nh = im.size
+    src = pic._element.find(".//a:srcRect", _NS)
+    crop = {k: int(src.get(k, "0")) / 100000 if src is not None else 0.0 for k in "ltrb"}
+    old_ratio = None
+    if old_part is not None:
+        try:
+            import io
+            with Image.open(io.BytesIO(old_part.blob)) as im:
+                old_ratio = im.size[0] / im.size[1]
+        except Exception:
+            pass
+    new_ratio = nw / nh
+    if old_ratio and abs(new_ratio / old_ratio - 1) < 0.01:
+        note = "its crop kept" if any(crop.values()) else ""
+    else:
+        # the shown part of the new image gets the proportions of the picture's box
+        box_ratio = pic.width / pic.height
+        if new_ratio > box_ratio:
+            side = (1 - box_ratio / new_ratio) / 2
+            crop = {"l": side, "r": side, "t": 0.0, "b": 0.0}
+        else:
+            side = (1 - new_ratio / box_ratio) / 2
+            crop = {"l": 0.0, "r": 0.0, "t": side, "b": side}
+        fill = pic._element.find(".//p:blipFill", _NS)
+        if src is None:
+            src = fill.makeelement(f"{{{_A}}}srcRect", {})
+            blip.addnext(src)
+        for k in "ltrb":
+            if crop[k] > 0.0005:
+                src.set(k, str(round(crop[k] * 100000)))
+            elif k in src.attrib:
+                del src.attrib[k]
+        cut = max(crop.values()) * 2
+        note = (f"the new image has other proportions, so {cut:.0%} of its "
+                f"{'width' if crop['l'] else 'height'} is cropped evenly to fill the box" if cut > 0.001 else "")
+    if old_rid and old_rid != new_rid and f'"{old_rid}"' not in slide.part.blob.decode("utf-8"):
+        slide.part.drop_rel(old_rid)
+    return note
+
+
 def cmd_picture(prs, a) -> bool:
     (n,) = slide_numbers(str(a.slide), len(prs.slides))
     slide = prs.slides[n - 1]
     img = Path(a.image)
     if not img.exists():
         raise EditError(f"picture not found: {img}")
+    if a.replace and not getattr(a, "refit", False):
+        pic = find_shape(slide, a.replace)
+        if pic._element.tag.rsplit("}", 1)[-1] != "pic":
+            raise EditError(f"--replace wants a picture; shape {pic.shape_id} is not one")
+        note = _swap_image(slide, pic, img)
+        print(f"[pptx_edit] slide {n}: picture {pic.shape_id} {pic.name!r} now shows {img.name}; its box, rotation, "
+              "outline, effects, alt text, link and animations are kept" + (f"; {note}" if note else "")
+              + " (--refit to fit the new picture in the box instead)")
+        if pic._element.find(".//p:cNvPr", _NS).get("descr"):
+            print("[pptx_edit] its alt text was kept: change it if the new picture shows something else")
+        return True
     old = None
     if a.box:
         vals = [float(x) for x in a.box.split(",")]
@@ -1061,7 +1127,11 @@ def main(argv=None) -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--into", help="fit inside this shape's box (an empty placeholder is replaced)")
     g.add_argument("--box", help="left,top,width,height in cm")
-    g.add_argument("--replace", help="swap this picture for the new one, inside the same box")
+    g.add_argument("--replace", help="swap this picture's image for the new one: its box, crop, rotation, "
+                   "outline and effects stay, and the image is cropped to the box if its proportions differ")
+    p.add_argument("--refit", action="store_true",
+                   help="with --replace: fit the new picture inside the old box at its own proportions instead, "
+                        "without the old crop, rotation or outline")
     p = sub.add_parser("fit", help="shrink a shape's text until it fits its box")
     p.add_argument("slide", type=int)
     p.add_argument("--shape", required=True)

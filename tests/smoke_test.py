@@ -1313,6 +1313,40 @@ def pptx_check_scope(d: Path) -> None:
           and "## Not checked" in o and "chart: its labels are not measured" in o, o)
 
 
+def picture_swap_look(d: Path) -> None:
+    """Swapping a picture keeps how it is shown: its crop, rotation, flip, outline, alt text and
+    id (so animations and connectors stay on it); before, all of these went back to nothing."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.util import Cm, Pt
+    from PIL import Image
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    Image.new("RGB", (200, 100), "red").save(d / "swap_a.png")
+    Image.new("RGB", (200, 100), "blue").save(d / "swap_b.png")
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[6])
+    pic = s.shapes.add_picture(str(d / "swap_a.png"), Cm(2), Cm(5), Cm(8), Cm(4))
+    pic.crop_left, pic.rotation = 0.2, 30
+    pic.line.width = Pt(3)
+    pic._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}xfrm").set("flipH", "1")
+    pic._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr").set("descr", "赤い図")
+    p.save(d / "swap.pptx")
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        dk = deck_mod.Deck(d / "swap.pptx")
+        dk.picture(1, d / "swap_b.png", replace=pic.shape_id, alt="青い図")
+        dk.save(d / "swap_out.pptx", backup=False)
+    got = Presentation(d / "swap_out.pptx").slides[0].shapes
+    new = got[0]
+    xfrm = new._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}xfrm")
+    descr = new._element.find(".//{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr").get("descr")
+    check("deck picture replace keeps crop, rotation, flip, outline and id, and takes the new alt text",
+          len(got) == 1 and new.shape_id == pic.shape_id and abs(new.crop_left - 0.2) < 0.001 and new.rotation == 30
+          and xfrm.get("flipH") == "1" and new.line.width == Pt(3) and descr == "青い図"
+          and new.image.blob == (d / "swap_b.png").read_bytes(), buf.getvalue())
+
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -1537,14 +1571,23 @@ def pptx_layout(d: Path) -> None:
     md = run(READ, work)
     check("pptx_edit text: one paragraph per line, two spaces of indent one level down",
           "- 一つ目の要点\n  - 下の段の説明\n- 二つ目の要点" in md, o + md)
+    refit = d / "refit.pptx"
+    o_refit = run(edit, work, "--out", refit, "picture", "2", d / "blue.png", "--replace", "Chart", "--refit")
     o = run(edit, work, "--no-backup", "picture", "2", d / "blue.png", "--replace", "Chart")
     prs = Presentation(work)
     pic = [sh for sh in prs.slides[1].shapes if sh.name == "Chart"]
     # the old picture is still shown on another slide, so only this slide lets go of it
     images = [r for r in prs.slides[1].part.rels.values() if r.reltype.endswith("/image")]
-    check("pptx_edit picture --replace keeps the name and the link, keeps proportions, lets go of the old picture",
+    # a square image in a 2:1 box: the box stays, a quarter of the image is cut at top and bottom
+    check("pptx_edit picture --replace keeps the box, name and link, crops a square image to the 2:1 box "
+          "without stretching it, lets go of the old picture",
           len(pic) == 1 and pic[0].click_action.hyperlink.address == "https://example.com/"
-          and pic[0].width == pic[0].height and len(images) == 1, o + str([r.target_ref for r in images]))
+          and pic[0].width == 2 * pic[0].height and abs(pic[0].crop_top - 0.25) < 0.001
+          and abs(pic[0].crop_bottom - 0.25) < 0.001 and pic[0].crop_left == 0 and len(images) == 1,
+          o + str([r.target_ref for r in images]))
+    got = [sh for sh in Presentation(refit).slides[1].shapes if sh.name == "Chart"]
+    check("pptx_edit picture --replace --refit fits the new picture in the box at its own proportions",
+          len(got) == 1 and got[0].width == got[0].height and got[0].crop_top == 0, o_refit)
     o = run(edit, work, "--out", d / "tight.pptx", "fit", "2", "--shape", "Body", "--engine", "estimate")
     check("pptx_edit fit says when the text cannot fit even at the smallest size", "still too long at 10 pt" in o, o)
     o = run(edit, work, "--no-backup", "fit", "2", "--shape", "Body", "--engine", "estimate", "--min-size", "6")
@@ -2266,6 +2309,7 @@ def main() -> int:
         deck_references(d)
         deck_nothing_dropped(d)
         pptx_check_scope(d)
+        picture_swap_look(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

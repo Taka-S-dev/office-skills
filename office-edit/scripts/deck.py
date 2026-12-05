@@ -524,19 +524,23 @@ class Deck:
         formatting unless markup=False."""
         self._fill(slide, self.shape(slide, shape), _text(text), markup)
 
-    def picture(self, slide: int, image, into=None, box=None, replace=None, alt=None) -> None:
-        """Place a picture inside a shape's box (an empty placeholder makes room), inside a box
-        [left, top, width, height] in cm, or in place of a picture; proportions kept. alt: the
-        text a screen reader speaks for it (代替テキスト)."""
+    def picture(self, slide: int, image, into=None, box=None, replace=None, alt=None, refit: bool = False) -> None:
+        """Place a picture inside a shape's box (an empty placeholder makes room) or inside a box
+        [left, top, width, height] in cm, proportions kept; or swap the image of picture
+        `replace`, keeping its box, crop, rotation, outline and effects (the new image is cropped
+        to the box if its proportions differ; refit=True fits it in the box at its own
+        proportions instead). alt: the text a screen reader speaks for it (代替テキスト)."""
         if box == "free":
             box = self.free_area(slide)
         sl = self.slide(slide)
         before = {sh.shape_id for sh in sl.shapes}
         pe.cmd_picture(self.prs, SimpleNamespace(slide=slide, image=str(image), into=None if into is None else str(into),
                                                  box=",".join(map(str, box)) if box else None,
-                                                 replace=None if replace is None else str(replace)))
+                                                 replace=None if replace is None else str(replace),
+                                                 refit=refit))
         if alt:
-            new = [sh for sh in sl.shapes if sh.shape_id not in before]
+            new = [sh for sh in sl.shapes if sh.shape_id not in before] or \
+                ([self.shape(slide, replace)] if replace is not None and not refit else [])
             for sh in new:
                 sh._element.find(".//p:cNvPr", _NS).set("descr", str(alt))
 
