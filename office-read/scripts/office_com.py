@@ -1,9 +1,9 @@
 """Driving Word, Excel and PowerPoint through COM from Python, safely.
 
 run_script() runs a PowerShell script in a job with a time limit: a hidden dialog (repair,
-password, conversion) makes an Office process wait forever, so on the limit the job is stopped
-and the hidden instances it started are ended. The script and every path travel in environment
-variables, never in the command line.
+password, conversion) makes an Office process wait forever, so on the limit the hidden
+instances it started are ended (which frees the job) and the job is stopped. The script and
+every path travel in environment variables, never in the command line.
 
 convert_legacy() turns a .doc / .xls / .ppt into its x-format in a temporary folder, with
 Office when it is installed (macros disabled, read-only) and LibreOffice otherwise.
@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 LIMIT_S = 240
@@ -26,25 +27,50 @@ $t0 = Get-Date
 $job = Start-Job -ScriptBlock ([scriptblock]::Create($env:OFFICE_SCRIPT))
 if (Wait-Job $job -Timeout LIMIT) { Receive-Job $job 2>$null }
 else {
-  Stop-Job $job
   # only hidden instances started by this call: a window the user opened meanwhile is left alone
   Get-Process IMAGE -ErrorAction SilentlyContinue |
     Where-Object { $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 } | Stop-Process -Force
+  Stop-Job $job
+  Receive-Job $job 2>$null   # how far it got
   Write-Output 'TIMEOUT'
 }
 Remove-Job $job -Force
 """
 
 
+def _guarded(wrapper: str, image: str, env: dict[str, str], limit: int) -> tuple[str, str]:
+    """Run the guard; (stdout, stderr). If the guard itself is stuck past its limit, its whole
+    process tree and the hidden Office instances started since are ended: stopping only the
+    guard leaves the job's process holding the output pipe, and reading it would never end."""
+    started = time.time()
+    p = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", wrapper],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                         errors="replace", env={**os.environ, **env})
+    try:
+        out, err = p.communicate(timeout=limit + 60)
+        return out or "", err or ""
+    except subprocess.TimeoutExpired:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        t0 = int(started * 10_000_000) + 116_444_736_000_000_000   # as a Windows file time
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "$t0 = [DateTime]::FromFileTimeUtc([long]$env:OFFICE_T0).ToLocalTime(); "
+                        f"Get-Process {image} -ErrorAction SilentlyContinue | Where-Object "
+                        "{ $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 } | Stop-Process -Force"],
+                       capture_output=True, env={**os.environ, "OFFICE_T0": str(t0)}, timeout=60)
+        try:
+            out, err = p.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            out, err = "", ""
+        return (out or "") + "\nTIMEOUT", err or ""
+
+
 def run_script(script: str, image: str, env: dict[str, str], limit: int = LIMIT_S) -> str:
     """stdout of the script; 'TIMEOUT' in it when Office had to be stopped."""
     wrapper = _GUARD.replace("LIMIT", str(int(limit))).replace("IMAGE", image)
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", wrapper],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=limit + 60,
-                       env={**os.environ, **env, "OFFICE_SCRIPT": script})
+    stdout, _ = _guarded(wrapper, image, {**env, "OFFICE_SCRIPT": script}, limit)
     # UTF-8 output (set above): in the console's code page a Japanese message fails to decode
     # and Python hands back no stdout at all
-    out = r.stdout or ""
+    out = stdout
     if "TIMEOUT" in out:
         print(f"[office] {image.title()} did not answer within {limit} s (a hidden dialog?); stopped it", file=sys.stderr)
     return out

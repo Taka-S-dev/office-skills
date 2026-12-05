@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -110,29 +111,52 @@ $t0 = Get-Date
 $job = Start-Job -ScriptBlock ([scriptblock]::Create($env:OFFICE_SCRIPT))
 if (Wait-Job $job -Timeout LIMIT) { Receive-Job $job 2>&1 }
 else {
-  Stop-Job $job
   # only hidden instances started by this call: a Project window the user opened is left alone
   Get-Process WINPROJ -ErrorAction SilentlyContinue |
     Where-Object { $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 } | Stop-Process -Force
+  Stop-Job $job
+  Receive-Job $job 2>&1   # how far it got
   Write-Output 'TIMEOUT'
 }
 Remove-Job $job -Force
 """
 
 
+def _guarded(wrapper: str, image: str, env: dict[str, str], limit: int) -> tuple[str, str]:
+    """Run the guard; (stdout, stderr). If the guard itself is stuck past its limit, its whole
+    process tree and the hidden Office instances started since are ended: stopping only the
+    guard leaves the job's process holding the output pipe, and reading it would never end."""
+    started = time.time()
+    p = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", wrapper],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                         errors="replace", env={**os.environ, **env})
+    try:
+        out, err = p.communicate(timeout=limit + 60)
+        return out or "", err or ""
+    except subprocess.TimeoutExpired:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        t0 = int(started * 10_000_000) + 116_444_736_000_000_000   # as a Windows file time
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "$t0 = [DateTime]::FromFileTimeUtc([long]$env:OFFICE_T0).ToLocalTime(); "
+                        f"Get-Process {image} -ErrorAction SilentlyContinue | Where-Object "
+                        "{ $_.StartTime -ge $t0 -and $_.MainWindowHandle -eq 0 } | Stop-Process -Force"],
+                       capture_output=True, env={**os.environ, "OFFICE_T0": str(t0)}, timeout=60)
+        try:
+            out, err = p.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            out, err = "", ""
+        return (out or "") + "\nTIMEOUT", err or ""
+
+
 def convert_with_project(src: Path, out_xml: Path) -> str:
     """'' on success, else the reason. Paths and the script travel in environment variables."""
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                            _GUARD_PS.replace("LIMIT", str(PROJECT_LIMIT_S))],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=PROJECT_LIMIT_S + 60,
-                           env={**os.environ, "OFFICE_SCRIPT": _PROJECT_PS,
-                                "OFFICE_SRC": str(src.resolve()), "OFFICE_OUT": str(out_xml.resolve())})
+        stdout, stderr = _guarded(_GUARD_PS.replace("LIMIT", str(PROJECT_LIMIT_S)), "WINPROJ",
+                                  {"OFFICE_SCRIPT": _PROJECT_PS, "OFFICE_SRC": str(src.resolve()),
+                                   "OFFICE_OUT": str(out_xml.resolve())}, PROJECT_LIMIT_S)
     except (subprocess.TimeoutExpired, OSError) as e:
         return f"Project did not run ({type(e).__name__})"
     # UTF-8 output (set in the guard): Project's errors are in the user's language
-    stdout, stderr = r.stdout or "", r.stderr or ""
     if "TIMEOUT" in stdout:
         return f"Project did not answer within {PROJECT_LIMIT_S} s (a hidden dialog?); it was stopped"
     if out_xml.exists() and out_xml.stat().st_size > 0:

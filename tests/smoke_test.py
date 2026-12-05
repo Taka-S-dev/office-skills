@@ -116,6 +116,7 @@ def xlsx_cells(d: Path) -> None:
           and "NOT WRITTEN: 明細!F1 is inside a merged range" in o and "just below table 明細表" in o
           and "xl/calcChain.xml" not in z.namelist() and "calcChain" not in z.read("[Content_Types].xml").decode(), o)
     if have_excel():
+        office_guard()
         o = excel_reads(book, ["C2", "C3", "C6"])
         check("xlsx_set: Excel opens the edited book without repair and recalculates it",
               "OPEN FAILED" not in o and "C2 =B2*1.08 = 108" in o and "C3 =B3*1.1 = 275" in o
@@ -225,6 +226,26 @@ def pptx_data(d: Path) -> None:
                            errors="replace", env={**os.environ, "DECKS": f"{out}|{d / 'table.pptx'}"})
         check("pptx_edit chart / table: PowerPoint opens both decks and sees the new data",
               "OPEN FAILED" not in r.stdout and "series=2 points=3" in r.stdout and "rows=4" in r.stdout, r.stdout + r.stderr)
+
+
+def office_guard() -> None:
+    """A hidden Office dialog nobody can answer: the call returns soon after its limit and
+    leaves no Office or PowerShell process behind."""
+    import time
+    sys.path.insert(0, str(EDIT))
+    import _office
+    t = time.time()
+    # Application.Wait holds Excel inside a COM call for ten minutes, as a dialog nobody can see does
+    out, timed_out = _office.run("$x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false;"
+                                 "'started'; [void]$x.Wait((Get-Date).AddMinutes(10)); 'never'; $x.Quit()",
+                                 "EXCEL", {}, limit=15)
+    took = time.time() - t
+    time.sleep(3)
+    left = subprocess.run(["powershell", "-NoProfile", "-Command",
+                           f"@(Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object {{ $_.StartTime -ge "
+                           f"(Get-Date).AddSeconds(-{int(took) + 10}) }}).Count"], capture_output=True, text=True).stdout.strip()
+    check("Office time limit: a hidden dialog ends the call at the limit, shows how far it got, leaves nothing running",
+          timed_out and took < 60 and "started" in out and "never" not in out and left == "0", f"{took:.0f}s {out!r} left={left}")
 
 
 def pptx_layout(d: Path) -> None:
