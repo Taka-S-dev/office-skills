@@ -1221,6 +1221,57 @@ def deck_references(d: Path) -> None:
           "not written" in msg and "shape 999" in msg and not (d / "refs_broken.pptx").exists(), msg)
 
 
+def deck_nothing_dropped(d: Path) -> None:
+    """Content given to a slide is placed or refused, never left out: body text for a layout
+    with no place for it, a value for a cell a merge covers, a second picture or table on one
+    outline slide. Bullets nest by indent as Markdown does, two spaces a level or four."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.util import Cm
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    from pptx_edit import EditError
+
+    def refused(fn) -> str:
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                fn()
+        except EditError as e:
+            return str(e)
+        return ""
+
+    dk = deck_mod.Deck(d / "sample.pptx")
+    count = len(dk.prs.slides)
+    msg = refused(lambda: dk.add_slide(title="T", body="Important", layout="Title Only"))
+    check("deck add_slide refuses body text the layout has no place for, adding no slide",
+          "no place for the body" in msg and len(dk.prs.slides) == count, msg)
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[5])
+    t = s.shapes.add_table(2, 2, Cm(2), Cm(4), Cm(10), Cm(3)).table
+    t.cell(1, 0).merge(t.cell(1, 1))
+    p.save(d / "merged.pptx")
+    dk = deck_mod.Deck(d / "merged.pptx")
+    frame = next(sh for sh in dk.slide(1).shapes if sh.has_table)
+    msg = refused(lambda: dk.table(1, frame.shape_id, [["H1", "H2"], ["Kept", "Lost"]]))
+    check("deck table refuses a value for a cell a merge covers, changing nothing",
+          "row 2, column 2" in msg and frame.table.cell(0, 0).text == "", msg)
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk.table(1, frame.shape_id, [["H1", "H2"], ["Kept", ""]])
+    check("deck table fills a merged row when the covered cell is left empty", frame.table.cell(1, 0).text == "Kept", "")
+    msg = refused(lambda: deck_mod.parse_outline("## Pics\n![a](a.png)\n![b](b.png)\n", d))
+    msg2 = refused(lambda: deck_mod.parse_outline("## Tables\n| a | b |\n|---|---|\n| 1 | 2 |\n\ntext\n\n| c | d |\n", d))
+    check("deck build refuses a second picture or a second table on one slide, naming the slide",
+          "'Pics' has a second picture" in msg and "'Tables' has a second table" in msg2, msg + msg2)
+    levels = {}
+    for name, md in (("two", "- L0\n  - L1\n    - L2\n      - L3\n        - L4\n"),
+                     ("four", "- L0\n    - L1\n        - L2\n    - L1b\n- L0b\n"),
+                     ("numbered", "1. L0\n   - L1\n2. L0b\n")):
+        body = deck_mod.parse_outline("## H\n" + md, d)[0]["body"]
+        levels[name] = [(len(x) - len(x.lstrip())) // 2 for x in body]
+    check("deck build: bullets nest by indent, two spaces a level, four, or three under a number",
+          levels == {"two": [0, 1, 2, 3, 4], "four": [0, 1, 2, 1, 0], "numbered": [0, 1, 0]}, str(levels))
+
+
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
     side; before, only the slides that remained were compared, so a deletion could not be seen."""
@@ -2172,6 +2223,7 @@ def main() -> int:
         deck_sections_follow(d)
         deck_compare_deleted(d)
         deck_references(d)
+        deck_nothing_dropped(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

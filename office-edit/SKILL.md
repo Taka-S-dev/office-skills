@@ -162,8 +162,8 @@ Pick the way in that fits:
 
 - **An outline of new slides** (「この内容でスライドを作って」): write Markdown and build it in
   the user's template. `# 題` is the title slide (later `#` are section slides), `## 題` a slide,
-  `- ` bullets (two spaces per level), `1. ` numbered items, `**太字**`, `*斜体*`,
-  `[文字](https://...)` links, `![](fig.png)` a picture beside the text, `| a | b |` a table
+  `- ` bullets (nested by indent, as Markdown does), `1. ` numbered items, `**太字**`, `*斜体*`,
+  `[文字](https://...)` links, `![](fig.png)` a picture beside the text, `| a | b |` a table (one of each per slide)
   (`<!-- chart: column -->` on the line before turns it into a chart: column, bar, stacked,
   stacked_bar, line, pie, doughnut, area),
   `> ...` speaker notes, `<!-- layout: 名前 -->` to choose a layout. The same markup works in

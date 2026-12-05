@@ -742,6 +742,12 @@ def cmd_table(prs, a) -> bool:
         return any(tc.get(k) for tc in tr.findall("a:tc", _NS) for k in ("gridSpan", "rowSpan", "hMerge", "vMerge"))
     if any(merged(tr) for tr in trs[start:]) and want != len(trs):
         raise EditError("the rows to change hold merged cells; adding or removing rows there needs PowerPoint")
+    hidden = [f"row {start + i + 1}, column {j + 1}" for i, (tr, values) in enumerate(zip(trs[start:], rows))
+              for j, tc in enumerate(tr.findall("a:tc", _NS))
+              if (tc.get("hMerge") or tc.get("vMerge")) and j < len(values) and str(values[j]).strip()]
+    if hidden:
+        raise EditError(f"{'; '.join(hidden)}: the cell is covered by a merged cell, so the value would not show; "
+                        "put it in the merged cell's first cell (top left) and leave this one empty")
     before = len(trs)
     while len(trs) < want:
         new = copy.deepcopy(trs[-1])

@@ -185,9 +185,18 @@ class Deck:
         lay = self.layout(layout)
         if lay is None:
             lay = self.layout("content")
+        from pptx.enum.shapes import PP_PLACEHOLDER as P
+        kinds = {p.placeholder_format.type for p in lay.placeholders}
+        lost = [what for what, value, places in (
+            ("title", title, (P.TITLE, P.CENTER_TITLE)),
+            ("subtitle" if subtitle is not None else "body", subtitle if subtitle is not None else body,
+             (P.SUBTITLE, P.BODY, P.OBJECT))) if value is not None and not kinds & set(places)]
+        if lost:
+            raise EditError(f"layout {lay.name!r} has no place for the {' and the '.join(lost)}; nothing was added. "
+                            "Pick a layout that has one (layouts() lists them), or add the slide without it "
+                            "and put the text in a text box with add_text")
         slide = self.prs.slides.add_slide(lay)
         n = len(self.prs.slides)
-        from pptx.enum.shapes import PP_PLACEHOLDER as P
         title_ph = next((p for p in slide.placeholders if p.placeholder_format.type in (P.TITLE, P.CENTER_TITLE)), None)
         content = sorted((p for p in slide.placeholders
                           if p.placeholder_format.type in (P.BODY, P.OBJECT, P.SUBTITLE, P.PICTURE, P.TABLE, P.CHART)),
@@ -196,8 +205,6 @@ class Deck:
         if title is not None and title_ph is not None:
             title_ph.text_frame.text = str(title)
             used.add(title_ph.placeholder_format.idx)
-        elif title is not None:
-            print(f"[deck] layout {lay.name!r} has no title; the title {title!r} was not placed")
         text = subtitle if subtitle is not None else body
         text_ph = next((p for p in content if p.placeholder_format.type in (P.SUBTITLE, P.BODY, P.OBJECT)), None)
         if text is not None and text_ph is not None:
@@ -1360,7 +1367,11 @@ def _scale_shapes(sld, scale: float, dx: float, dy: float) -> None:
 # -- Markdown outline ------------------------------------------------------------------------
 
 def parse_outline(md: str, base: Path) -> list[dict]:
+    """Slides from the Markdown outline. What a slide cannot hold (a second picture, a second
+    table) is refused with the slide's title rather than left out."""
     slides, cur = [], None
+    stack: list[int] = []          # indents of the open bullet levels on this slide
+    table_done = False             # a table ended on this slide; another one would merge into it
     for raw in md.splitlines():
         line = raw.rstrip()
         m = re.match(r"^(#{1,2})\s+(.*)$", line)
@@ -1368,8 +1379,10 @@ def parse_outline(md: str, base: Path) -> list[dict]:
             cur = {"title": m[2].strip(), "level": len(m[1]), "body": [], "picture": None, "alt": None, "table": [],
                    "notes": [], "layout": None, "chart": None}
             slides.append(cur)
+            stack, table_done = [], False
             continue
         if cur is None or not line.strip() or re.fullmatch(r"-{3,}", line.strip()):
+            table_done = table_done or bool(cur and cur["table"])
             continue
         cm = re.match(r"^<!--\s*chart:\s*(\w+)\s*-->$", line.strip())
         if cm:
@@ -1381,22 +1394,35 @@ def parse_outline(md: str, base: Path) -> list[dict]:
             continue
         im = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", line.strip())
         if im:
+            if cur["picture"]:
+                raise EditError(f"slide {cur['title']!r} has a second picture ({im[2]}); a slide takes one. "
+                                "Put it on a slide of its own, or join the pictures into one image")
             p = Path(im[2])
             cur["picture"] = str(p if p.is_absolute() else base / p)
             cur["alt"] = im[1].strip() or None
             continue
         if line.strip().startswith("|"):
+            if table_done:
+                raise EditError(f"slide {cur['title']!r} has a second table; a slide takes one. "
+                                "Put it on a slide of its own")
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
                 cur["table"].append(cells)
             continue
+        table_done = table_done or bool(cur["table"])
         if line.lstrip().startswith(">"):
             cur["notes"].append(line.lstrip()[1:].strip())
             continue
         bm = re.match(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$", line)
         if bm:
-            indent = len(bm[1].replace("\t", "  "))
-            level = indent // 2 if indent % 4 or indent == 0 else indent // 4 if "    " in bm[1] else indent // 2
+            # a deeper indent than the item above opens a level, as Markdown nests lists: two
+            # spaces, four, or three under "1. " all read the same
+            indent = len(bm[1].replace("\t", "    "))
+            while stack and indent < stack[-1]:
+                stack.pop()
+            if not stack or indent > stack[-1]:
+                stack.append(indent)
+            level = len(stack) - 1
             number = "1. " if bm[2][0].isdigit() else ""      # PowerPoint numbers the items itself
             cur["body"].append("  " * min(level, 4) + number + bm[3])
         else:
