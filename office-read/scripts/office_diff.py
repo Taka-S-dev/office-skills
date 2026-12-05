@@ -198,19 +198,12 @@ def _shape_looks(sh) -> dict:
         look = [etree.tostring(c) for c in sp_pr if not c.tag.endswith("}xfrm")]
         if look:
             out["fill/outline"] = hashlib.sha1(b"".join(look)).hexdigest()[:8]
-    fmts = set()
-    for rpr in el.iter(f"{A}rPr"):
-        color = rpr.find(f"{A}solidFill/*")
-        latin = rpr.find(f"{A}latin")
-        fmts.add(" ".join(x for x in (
-            f"{int(rpr.get('sz')) / 100:g}pt" if rpr.get("sz") else "",
-            "bold" if rpr.get("b") in ("1", "true") else "",
-            "italic" if rpr.get("i") in ("1", "true") else "",
-            "underline" if rpr.get("u") not in (None, "none") else "",
-            (color.get("val") or "") if color is not None else "",
-            latin.get("typeface") if latin is not None else "") if x) or "inherited")
-    if fmts:
-        out["text format"] = ", ".join(sorted(fmts))
+    chars = _formatted_chars(el)
+    if chars:
+        out["text format"] = chars
+    paras = [_para_format(p) for p in el.iter(f"{A}p")]
+    if any(paras):
+        out["paragraph format"] = tuple(paras)
     links = []
     for link in el.iter(f"{A}hlinkClick", f"{A}hlinkMouseOver"):
         rid = link.get(R + "id")
@@ -222,6 +215,90 @@ def _shape_looks(sh) -> dict:
     if links:
         out["links"] = ", ".join(sorted(links))
     return out
+
+
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+
+
+def _run_format(rpr) -> str:
+    """A run's own formatting in words: size, weight, slant, underline, strike, colour, raised
+    or lowered, and its Latin, East Asian (Japanese) and complex-script fonts. "" when it has none
+    of its own and shows what the paragraph and the template give it."""
+    if rpr is None:
+        return ""
+    color = rpr.find(f"{_A}solidFill/*")
+    fonts = [f"{tag} {f.get('typeface')}" for tag, f in ((t, rpr.find(f"{_A}{t}")) for t in ("latin", "ea", "cs"))
+             if f is not None and f.get("typeface")]
+    return " ".join(x for x in (
+        f"{int(rpr.get('sz')) / 100:g}pt" if rpr.get("sz") else "",
+        {"1": "bold", "true": "bold", "0": "not bold", "false": "not bold"}.get(rpr.get("b"), ""),
+        {"1": "italic", "true": "italic", "0": "not italic", "false": "not italic"}.get(rpr.get("i"), ""),
+        f"underline {rpr.get('u')}" if rpr.get("u") else "",
+        f"strike {rpr.get('strike')}" if rpr.get("strike") else "",
+        f"raised {rpr.get('baseline')}" if rpr.get("baseline") else "",
+        f"colour {color.get('val')}" if color is not None and color.get("val") else "",
+        *fonts) if x)
+
+
+def _formatted_chars(el) -> tuple:
+    """The text with each stretch of one formatting: ((text, format), ...). Two versions with the
+    same words but bold moved from one word to another differ here, where a set of formats would
+    not."""
+    spans: list[list[str]] = []
+    for p in el.iter(f"{_A}p"):
+        for r in p:
+            tag = r.tag.rsplit("}", 1)[-1]
+            if tag not in ("r", "fld"):
+                continue
+            t = r.find(f"{_A}t")
+            text, fmt = (t.text or "") if t is not None else "", _run_format(r.find(f"{_A}rPr"))
+            if not text:
+                continue
+            if spans and spans[-1][1] == fmt:
+                spans[-1][0] += text
+            else:
+                spans.append([text, fmt])
+        if spans:
+            spans[-1][0] += "\n"
+    return tuple((t.rstrip("\n"), f) for t, f in spans if t.strip())
+
+
+def _para_format(p) -> str:
+    """A paragraph's own settings (alignment, level, indents, spacing, bullets), as written."""
+    from lxml import etree
+    ppr = p.find(f"{_A}pPr")
+    return etree.tostring(ppr, encoding="unicode") if ppr is not None and (len(ppr) or ppr.attrib) else ""
+
+
+def _changed_spans(old: tuple, new: tuple) -> tuple[str, str] | None:
+    """Where the same text is formatted differently: the stretches whose format changed, old and
+    new. None when the text itself differs (the content diff shows that)."""
+    def per_char(spans):
+        return [(c, f) for t, f in spans for c in t]
+    a, b = per_char(old), per_char(new)
+    if [c for c, _ in a] != [c for c, _ in b]:
+        return None
+    out, cur = [], None
+    for (c, fa), (_, fb) in zip(a, b):
+        if fa != fb:
+            if cur and cur[1] == fa and cur[2] == fb:
+                cur[0] += c
+            else:
+                cur = [c, fa, fb]
+                out.append(cur)
+        else:
+            cur = None
+    if not out:
+        return None
+    say = lambda t, f: f"'{t.strip()[:30]}' {f or '(as the template gives it)'}"
+    return "; ".join(say(t, fa) for t, fa, _ in out), "; ".join(say(t, fb) for t, _, fb in out)
+
+
+def _template_of(slide) -> tuple:
+    """The slide's layout name and a fingerprint of its layout and master: formatting a slide
+    inherits from them changes when they do."""
+    lay = slide.slide_layout
+    return (lay.name, hashlib.sha1(lay.part.blob + lay.slide_master.part.blob).hexdigest()[:8])
 
 
 def pptx_looks(path: Path) -> dict:
@@ -239,13 +316,15 @@ def pptx_looks(path: Path) -> dict:
                 if sh.shape_type == 6:          # a group
                     walk(sh.shapes)
         walk(s.shapes)
+        shapes["(slide)"] = {"name": "(the slide)", "layout": _template_of(s)}
         out[s.slide_id] = (n, shapes)
     return out
 
 
 _SAY = {"box": "position and size (cm)", "turn": "rotation", "flip": "flip", "image": "picture (image file)",
         "crop": "crop (% left, top, right, bottom)", "fill/outline": "fill or outline", "text format": "text format",
-        "links": "link target", "name": "name"}
+        "paragraph format": "paragraph settings (alignment, indent, spacing, bullets)",
+        "layout": "layout or master (formatting the slide inherits)", "links": "link target", "name": "name"}
 
 
 def diff_looks(old: dict, new: dict) -> tuple[list[str], int]:
@@ -255,16 +334,30 @@ def diff_looks(old: dict, new: dict) -> tuple[list[str], int]:
             continue                            # a new slide: the content diff lists it
         was_n, was = old[sid]
         where = f"slide {n}" + (f" (was {was_n})" if was_n != n else "")
-        for shid in was.keys() - shapes.keys():
+        for shid in sorted(was.keys() - shapes.keys()):
             rows.append([where, fmt(was[shid]["name"]) + f" (id {shid})", "removed", "", ""])
-        for shid in shapes.keys() - was.keys():
+        for shid in sorted(shapes.keys() - was.keys()):
             rows.append([where, fmt(shapes[shid]["name"]) + f" (id {shid})", "added", "", ""])
         for shid in [k for k in shapes if k in was]:
             a, b = was[shid], shapes[shid]
             for key in _SAY:
-                if a.get(key) != b.get(key):
-                    show = lambda v: "(none)" if v is None else fmt(", ".join(map(str, v)) if isinstance(v, tuple) else v)
-                    rows.append([where, fmt(b["name"]) + f" (id {shid})", _SAY[key], show(a.get(key)), show(b.get(key))])
+                if a.get(key) == b.get(key):
+                    continue
+                show = lambda v: "(none)" if v is None else fmt(", ".join(map(str, v)) if isinstance(v, tuple) else v)
+                old_v, new_v = show(a.get(key)), show(b.get(key))
+                if key == "text format":
+                    spans = _changed_spans(a.get(key) or (), b.get(key) or ())
+                    if spans is None and [t for t, _ in a.get(key) or ()] != [t for t, _ in b.get(key) or ()]:
+                        continue                  # the words changed: the content diff above shows it
+                    old_v, new_v = map(fmt, spans) if spans else (old_v, new_v)
+                elif key == "paragraph format":
+                    if [t for t, _ in a.get("text format") or ()] != [t for t, _ in b.get("text format") or ()]:
+                        continue                  # other paragraphs: the content diff shows them
+                    old_v, new_v = "(as before)", "(changed)"
+                elif key == "layout":
+                    old_v, new_v = fmt(a[key][0]), fmt(b[key][0]) + ("" if a[key][0] != b[key][0] else " (its formatting changed)")
+                label = "the slide" if shid == "(slide)" else fmt(b["name"]) + f" (id {shid})"
+                rows.append([where, label, _SAY[key], old_v, new_v])
     if not rows:
         return [], 0
     return (["## Look (pictures, position and size, fill, text format, links)", "",

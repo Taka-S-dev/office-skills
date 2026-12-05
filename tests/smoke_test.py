@@ -1726,6 +1726,33 @@ def deck_saved_twice(d: Path) -> None:
                   "delete then add": ["B", "C", "D", "E"]}, str(got))
 
 
+def diff_formats(d: Path) -> None:
+    """office_diff compares formatting character by character: bold moved from one word to
+    another, and a changed Japanese font, are reported (before, both gave no differences)."""
+    from pptx import Presentation
+    from pptx.oxml.xmlchemy import OxmlElement
+    sys.path.insert(0, str(EDIT))
+
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[5])
+    tf = s.shapes.title.text_frame
+    tf.text = ""
+    for word, bold in (("Approved", True), (" Not approved", False)):
+        r = tf.paragraphs[0].add_run()
+        r.text, r.font.bold = word, bold
+    ea = OxmlElement("a:ea")
+    ea.set("typeface", "Yu Gothic")
+    tf.paragraphs[0].runs[0]._r.get_or_add_rPr().append(ea)
+    p.save(d / "fmt_a.pptx")
+    tf.paragraphs[0].runs[0].font.bold, tf.paragraphs[0].runs[1].font.bold = False, True
+    ea.set("typeface", "MS Mincho")
+    p.save(d / "fmt_b.pptx")
+    o = run(ROOT / "office-read" / "scripts" / "office_diff.py", d / "fmt_a.pptx", d / "fmt_b.pptx", expect_ok=False)
+    check("office_diff reports bold moved from one word to another and a changed Japanese font",
+          "'Approved' bold ea Yu Gothic; 'Not approved' not bold" in o
+          and "'Approved' not bold ea MS Mincho; 'Not approved' bold" in o, o)
+
+
 
 def deck_compare_deleted(d: Path) -> None:
     """The before/after picture shows deleted slides too, each where it was, with an empty right
@@ -2695,6 +2722,7 @@ def main() -> int:
         edit_inputs(d)
         groups_turned(d)
         deck_saved_twice(d)
+        diff_formats(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

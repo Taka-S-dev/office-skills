@@ -237,8 +237,11 @@ on a copy of the file to let Excel/LibreOffice fill them in.
    only the differences with their addresses: changed, added and removed cells per sheet
    (values and formulas separately), text-box changes, and a line diff per paragraph, slide or
    page for docx / pptx / pdf. For pptx a second section lists how shapes changed in look: a
-   picture's image, crop or rotation, position and size, fill or outline, text formatting and
-   link targets, matched by slide and shape id so a moved slide is still compared with itself.
+   picture's image, crop or rotation, position and size, fill or outline, text formatting
+   (which words are bold, the Japanese font and the rest, character by character), paragraph
+   settings, link targets, and a slide's layout or master, matched by slide and shape id so a
+   moved slide is still compared with itself. Formatting a shape inherits from the template is
+   compared only through the layout and master it comes from.
    Exit code 1 means differences exist, 0 means identical. This is
    also the fastest way to verify an edit: diff the backup against the result.
 
