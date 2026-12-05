@@ -104,7 +104,8 @@ def xlsx_cells(d: Path) -> None:
         before, after = zipfile.ZipFile(src).namelist(), zipfile.ZipFile(work).namelist()
         check(f"xlsx_set keeps every other part of {name} (shapes, SmartArt, charts)", before == after,
               o + str(set(before) ^ set(after)))
-    book = d / "shared.xlsx"
+    book = d / "set_shared.xlsx"
+    shutil.copyfile(d / "shared.xlsx", book)
     o = run(setter, book, "--no-backup", "--set", "C2==B2*1.08", "--set", "C1=税込価格", "--set", "A5=追加",
             "--set", "F1=x", "--set", "B3=250", expect_ok=False)
     z = zipfile.ZipFile(book)
@@ -117,6 +118,7 @@ def xlsx_cells(d: Path) -> None:
           and "xl/calcChain.xml" not in z.namelist() and "calcChain" not in z.read("[Content_Types].xml").decode(), o)
     if have_excel():
         office_guard()
+        xlsx_rows(d)
         o = excel_reads(book, ["C2", "C3", "C6"])
         check("xlsx_set: Excel opens the edited book without repair and recalculates it",
               "OPEN FAILED" not in o and "C2 =B2*1.08 = 108" in o and "C3 =B3*1.1 = 275" in o
@@ -246,6 +248,21 @@ def office_guard() -> None:
                            f"(Get-Date).AddSeconds(-{int(took) + 10}) }}).Count"], capture_output=True, text=True).stdout.strip()
     check("Office time limit: a hidden dialog ends the call at the limit, shows how far it got, leaves nothing running",
           timed_out and took < 60 and "started" in out and "never" not in out and left == "0", f"{took:.0f}s {out!r} left={left}")
+
+
+def xlsx_rows(d: Path) -> None:
+    """xlsx_rows: Excel inserts and deletes rows, a total that ends just above new rows is
+    listed (and widened with --extend), and the table and merged range move with the cells."""
+    rows = EDIT / "xlsx_rows.py"
+    o = run(rows, d / "shared.xlsx", "insert", "明細!5", "--dry-run")
+    check("xlsx_rows --dry-run lists the total that new rows would be left out of", "left out: 明細!C7 =SUM(C2:C4)" in o, o)
+    book = d / "rows.xlsx"
+    o = run(rows, d / "shared.xlsx", "insert", "明細!5", "--count", "2", "--extend", "--out", book)
+    o += run(rows, book, "delete", "明細!3", "--no-backup")
+    o2 = excel_reads(book, ["C4", "C7", "A7"])
+    check("xlsx_rows: rows inserted and deleted through Excel, the total widened over the new rows",
+          "widened: 明細!C8 =SUM(C2:C6)" in o and "C7 =SUM(C2:C5) = 440" in o2 and "A7 合計 = 合計" in o2
+          and "tables=1" in o2, o + o2)
 
 
 def pptx_layout(d: Path) -> None:

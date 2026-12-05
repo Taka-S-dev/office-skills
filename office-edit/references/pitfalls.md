@@ -40,8 +40,13 @@ pass `--no-copy-style` when the new cell is meant to look different.
 raises or is ignored.
 
 **Inserting rows** (`ws.insert_rows`) does NOT update formulas, merged ranges, defined names,
-or conditional formatting that reference the shifted rows. If the sheet has formulas pointing
-below the insert point, prefer appending at the bottom or doing the insert in Excel COM.
+or conditional formatting that reference the shifted rows. Use `xlsx_rows.py`, which has Excel
+do the insert or delete so all of those follow (Windows with Excel only). Without Excel, append
+at the bottom of the list instead.
+
+**New rows under a list stay outside its total.** `=SUM(D2:D5)` with rows inserted at row 6
+still ends at D5: Excel widens a range only when rows land inside it. `xlsx_rows.py` lists such
+formulas and widens them with `--extend`; check the list either way.
 
 **read_only / write_only modes** are faster but lose everything except values. Never use them
 for an edit-and-save round trip.

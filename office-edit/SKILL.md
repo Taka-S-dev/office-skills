@@ -69,6 +69,7 @@ rather than guessing.
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
+   | Insert or delete rows / columns in Excel, formulas and tables following (行を追加して); then fill them with xlsx_set | `python <skill>/scripts/xlsx_rows.py book.xlsx insert "売上!6" --count 2 --dry-run`, then without `--dry-run` (add `--extend` when the new rows belong to the list above a total) |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
    | PDF: merge / split / extract pages / rotate | `python <skill>/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf`, `split a.pdf --at 4,9 --outdir parts/`, `extract a.pdf --pages 2,5-7 --out x.pdf` |
    | PDF: set bookmarks (しおり) from a text outline | `python <skill>/scripts/pdf_tool.py bookmarks a.pdf --set toc.txt --out b.pdf` (format in the script's help) |

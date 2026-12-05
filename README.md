@@ -19,7 +19,7 @@ officeskill/
 ├── office-edit/        書く。置換、セル更新、再計算、PDF の結合・分割・しおり
 │   ├── SKILL.md
 │   ├── scripts/        docx_replace（変更履歴付きも）/ pptx_replace / pptx_edit（スライドの複製・削除・移動、文字、画像、グラフ、表）/ pptx_check（はみ出し・重なり）
-│   │                   / xlsx_set / recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
+│   │                   / xlsx_set / xlsx_rows（行・列の挿入と削除）/ recalc / pdf_tool / pdf_headings（しおり用の章立て抽出）
 │   └── references/pitfalls.md   ライブラリで壊れやすい点の一覧
 ├── tests/              smoke_test.py（全スクリプトの通し確認）
 ├── install.ps1 / install.sh
@@ -86,6 +86,7 @@ python office-read/scripts/unpack.py 添付.7z --out ./ --password-file ~/passwo
 python office-edit/scripts/docx_replace.py 報告書.docx --replace "2025年度=2026年度" --dry-run
 python office-edit/scripts/docx_replace.py 契約書.docx --replace "甲=乙" --track   # Word の変更履歴として残す
 python office-edit/scripts/xlsx_set.py 売上.xlsx --set "売上!B7=42"     # 指定セルだけ書く（図形・グラフは残る）
+python office-edit/scripts/xlsx_rows.py 売上.xlsx insert "売上!6" --count 2 --extend   # 行の挿入（数式・表もずれに追従、合計の範囲も広げる）
 python office-edit/scripts/recalc.py 売上.xlsx                       # 数式再計算と #REF! 検出
 python office-edit/scripts/pptx_edit.py 提案.pptx duplicate 3          # 3 枚目を複製（グラフも別物として複製）
 python office-edit/scripts/pptx_edit.py 提案.pptx chart 4 --shape 4 --data 売上.csv   # グラフの数値を差し替え
