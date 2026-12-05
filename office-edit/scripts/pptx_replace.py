@@ -30,17 +30,32 @@ sys.path.insert(0, str(Path(__file__).parent))
 from _runs import find_in_runs, replace_in_runs  # noqa: E402
 
 
-def parse_slides(spec: str | None) -> set[int] | None:
-    if not spec:
+def parse_slides(spec: str | None, count: int | None = None) -> set[int] | None:
+    """'2,4-6' -> {2, 4, 5, 6}; None when no slides were named (meaning all). A range that runs
+    backwards (3-1), a slide the deck does not have, or a list that names none is an error:
+    read as an empty set it used to mean 'all slides', and a replace then changed every slide."""
+    if spec is None or not str(spec).strip():
         return None
     out: set[int] = set()
-    for part in spec.split(","):
+    for part in str(spec).split(","):
         part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out.update(range(int(a), int(b) + 1))
-        elif part:
-            out.add(int(part))
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                a, b = (int(x) for x in part.split("-", 1))
+                if a > b:
+                    raise SystemExit(f"slide range {part!r} runs backwards; write {b}-{a}")
+                out.update(range(a, b + 1))
+            else:
+                out.add(int(part))
+        except ValueError:
+            raise SystemExit(f"{part!r} is not a slide number or range (for example 2,4-6)")
+    if not out:
+        raise SystemExit(f"--slides {spec!r} names no slide")
+    bad = sorted(n for n in out if n < 1 or (count is not None and n > count))
+    if bad:
+        raise SystemExit(f"slide(s) {bad} do not exist (the deck has {count})")
     return out
 
 
@@ -132,14 +147,14 @@ def main(argv=None) -> int:
 
     from pptx import Presentation
     prs = Presentation(opts.file)
-    only = parse_slides(opts.slides)
+    only = parse_slides(opts.slides, len(prs.slides))     # stops before anything is written
 
     totals = {old: 0 for old in pairs}
     where = {old: {} for old in pairs}
     per_slide: dict[int, int] = {}
     edited_parts = {}
     for n, slide in enumerate(prs.slides, start=1):
-        if only and n not in only:
+        if only is not None and n not in only:
             continue
         frames = list(iter_text_frames(slide.shapes))
         if not opts.no_notes and slide.has_notes_slide:

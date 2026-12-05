@@ -65,14 +65,25 @@ class EditError(Exception):
 
 
 def slide_numbers(spec: str, count: int) -> list[int]:
+    """'2,4-6' -> [2, 4, 5, 6], each checked against the deck. A range that runs backwards, or a
+    list that names no slide, is an error rather than nothing done without a word."""
     out: list[int] = []
-    for part in spec.split(","):
+    for part in str(spec).split(","):
         part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out += range(int(a), int(b) + 1)
-        elif part:
-            out.append(int(part))
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                a, b = (int(x) for x in part.split("-", 1))
+                if a > b:
+                    raise EditError(f"slide range {part!r} runs backwards; write {b}-{a}")
+                out += range(a, b + 1)
+            else:
+                out.append(int(part))
+        except ValueError:
+            raise EditError(f"{part!r} is not a slide number or range (for example 2,4-6)")
+    if not out:
+        raise EditError(f"{spec!r} names no slide")
     for n in out:
         if not 1 <= n <= count:
             raise EditError(f"slide {n} does not exist (the deck has {count})")

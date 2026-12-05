@@ -134,17 +134,32 @@ class Report:
     advice: list[str] = field(default_factory=list)     # --consistency: what differs between slides
 
 
-def parse_slides(spec: str | None) -> set[int] | None:
-    if not spec:
+def parse_slides(spec: str | None, count: int | None = None) -> set[int] | None:
+    """'2,4-6' -> {2, 4, 5, 6}; None when no slides were named (meaning all). A range that runs
+    backwards (3-1), a slide the deck does not have, or a list that names none is an error:
+    read as an empty set it used to mean 'all slides', and a replace then changed every slide."""
+    if spec is None or not str(spec).strip():
         return None
     out: set[int] = set()
-    for part in spec.split(","):
+    for part in str(spec).split(","):
         part = part.strip()
-        if "-" in part:
-            a, b = part.split("-", 1)
-            out.update(range(int(a), int(b) + 1))
-        elif part:
-            out.add(int(part))
+        if not part:
+            continue
+        try:
+            if "-" in part:
+                a, b = (int(x) for x in part.split("-", 1))
+                if a > b:
+                    raise SystemExit(f"slide range {part!r} runs backwards; write {b}-{a}")
+                out.update(range(a, b + 1))
+            else:
+                out.add(int(part))
+        except ValueError:
+            raise SystemExit(f"{part!r} is not a slide number or range (for example 2,4-6)")
+    if not out:
+        raise SystemExit(f"--slides {spec!r} names no slide")
+    bad = sorted(n for n in out if n < 1 or (count is not None and n > count))
+    if bad:
+        raise SystemExit(f"slide(s) {bad} do not exist (the deck has {count})")
     return out
 
 
@@ -922,7 +937,7 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
     width, height = prs.slide_width / EMU_PT, prs.slide_height / EMU_PT
     items: list[Item] = []
     for n, slide in enumerate(prs.slides, start=1):
-        if slides and n not in slides:
+        if slides is not None and n not in slides:
             continue
         items += collect(slide, n)
     rep = Report(engine="estimate", slides=len(prs.slides), width=width, height=height)
@@ -990,7 +1005,7 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
         except Exception:
             pass
     for n, slide in enumerate(prs.slides, start=1):
-        if slides and n not in slides:
+        if slides is not None and n not in slides:
             continue
         for sh in slide.shapes:
             if sh.is_placeholder and sh.placeholder_format.type in (P.TITLE, P.CENTER_TITLE) and sh.left is not None:
@@ -1040,7 +1055,7 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
                    + "; ".join(f"#{c} on slide(s) {_pages(v)}" for c, v in shown))
     no_alt = defaultdict(list)
     for n, slide in enumerate(prs.slides, start=1):
-        if slides and n not in slides:
+        if slides is not None and n not in slides:
             continue
         for sh in slide.shapes:
             if sh._element.tag == f"{{{_NS['p']}}}pic":
@@ -1053,7 +1068,7 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
         out.append("Pictures without alt text (what a screen reader says for them): "
                    + "; ".join(f"slide {n}: {', '.join(repr(x) for x in v)}" for n, v in sorted(no_alt.items())))
     for n, slide in enumerate(prs.slides, start=1):
-        if slides and n not in slides:
+        if slides is not None and n not in slides:
             continue
         boxes = [(sh.name, sh.left, sh.top, sh.width, sh.height) for sh in slide.shapes
                  if sh.left is not None and sh.width is not None and sh.width > 360000 and not _hidden(sh)]
@@ -1104,10 +1119,11 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not a.file.exists():
         sys.exit(f"[pptx_check] file not found: {a.file}")
-    rep = check(a.file, parse_slides(a.slides), a.engine, a.render)
+    from pptx import Presentation
+    only = parse_slides(a.slides, len(Presentation(a.file).slides))
+    rep = check(a.file, only, a.engine, a.render)
     if a.consistency:
-        from pptx import Presentation
-        rep.advice = consistency(Presentation(a.file), parse_slides(a.slides))
+        rep.advice = consistency(Presentation(a.file), only)
     if a.json:
         print(json.dumps({"file": str(a.file), "engine": rep.engine, "slides": rep.slides,
                           "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes,

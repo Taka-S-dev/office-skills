@@ -1054,7 +1054,7 @@ class Deck:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td) / (self.path.stem + "_check.pptx")
             self.prs.save(tmp)
-            only = pc.parse_slides(str(slides)) if slides else None
+            only = pc.parse_slides(str(slides), len(self.prs.slides)) if slides else None
             rep = pc.check(tmp, only, engine, Path(render) if render else None)
             if consistency:
                 rep.advice = pc.consistency(self.prs, only)

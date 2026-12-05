@@ -839,6 +839,40 @@ def deck_comments(d: Path) -> None:
               and re.search(r"2 検証者 14[12]", r.stdout) and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
 
 
+def slide_ranges(d: Path) -> None:
+    """A range that runs backwards, a slide the deck lacks, or a list naming nothing is refused by
+    every script that takes one, and nothing is written; read as an empty set, 3-1 used to mean
+    'all slides' and a replace changed slide 1."""
+    from pptx import Presentation
+    from pypdf import PdfWriter
+    p = Presentation()
+    for t in ("Alpha", "Beta", "Gamma"):
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = t
+    src = d / "ranges.pptx"
+    p.save(src)
+    out = d / "ranges_out.pptx"
+    o = run(EDIT / "pptx_replace.py", src, "--slides", "3-1", "--replace", "Alpha=CHANGED", "--out", out,
+            expect_ok=False)
+    check("pptx_replace refuses a backwards range and writes nothing", "runs backwards" in o and not out.exists(), o)
+    o = run(EDIT / "pptx_replace.py", src, "--slides", "5", "--replace", "Alpha=CHANGED", "--out", out,
+            expect_ok=False)
+    check("pptx_replace refuses a slide the deck lacks", "do not exist" in o and not out.exists(), o)
+    run(EDIT / "pptx_replace.py", src, "--slides", "2-3", "--replace", "Alpha=CHANGED", "--out", out)
+    check("pptx_replace with 2-3 leaves slide 1 alone", Presentation(out).slides[0].shapes.title.text == "Alpha", "")
+    o = run(EDIT / "pptx_check.py", src, "--slides", "3-1", "--engine", "estimate", expect_ok=False)
+    check("pptx_check refuses a backwards range instead of checking every slide", "runs backwards" in o, o[-300:])
+    o = run(EDIT / "pptx_edit.py", src, "--out", d / "ranges_del.pptx", "delete", "3-1", expect_ok=False)
+    check("pptx_edit delete refuses a backwards range instead of deleting nothing", "runs backwards" in o, o[-300:])
+    w = PdfWriter()
+    for _ in range(3):
+        w.add_blank_page(width=200, height=200)
+    pdf = d / "ranges.pdf"
+    with open(pdf, "wb") as f:
+        w.write(f)
+    o = run(EDIT / "pdf_tool.py", "extract", pdf, "--pages", "3-1", "--out", d / "ranges_x.pdf", expect_ok=False)
+    check("pdf_tool refuses a backwards page range", "runs backwards" in o and not (d / "ranges_x.pdf").exists(), o)
+
+
 def deck_sections_alt(d: Path) -> None:
     """build makes a PowerPoint section at each "#" heading and takes a picture's alt text from
     ![...]; --consistency lists pictures whose alt text is missing or only a file name."""
@@ -1750,6 +1784,7 @@ def main() -> int:
         pptx_consistency(d)
         deck_comments(d)
         deck_sections_alt(d)
+        slide_ranges(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

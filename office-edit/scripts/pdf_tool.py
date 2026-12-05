@@ -56,9 +56,13 @@ def parse_pages(spec: str, n_pages: int) -> list[int]:
         if "-" in part:
             a, b = part.split("-", 1)
             a, b = int(a), (int(b) if b else n_pages)
+            if a > b:
+                sys.exit(f"[pdf_tool] page range {part!r} runs backwards; write {b}-{a}")
             out.extend(range(a - 1, b))
         else:
             out.append(int(part) - 1)
+    if not out:
+        sys.exit(f"[pdf_tool] {spec!r} names no page")
     bad = [p + 1 for p in out if p < 0 or p >= n_pages]
     if bad:
         sys.exit(f"[pdf_tool] page(s) out of range (document has {n_pages}): {bad}")
