@@ -395,15 +395,24 @@ class Deck:
         sh = self.shape(slide, shape)
         if box:
             left, top, width, height = box
-        # a placeholder inherits its box from the layout; write all four, or the unset ones become 0
-        now = {"left": sh.left, "top": sh.top, "width": sh.width, "height": sh.height}
-        for attr, v in (("left", left), ("top", top), ("width", width), ("height", height)):
+        groups = _groups_of(sh._element)              # innermost first
+        # positions are given on the slide; inside a group they are stored in its own coordinates
+        # outside a group python-pptx gives the box a placeholder inherits from its layout
+        cur = _slide_box(sh._element, groups) if groups else (sh.left, sh.top, sh.width, sh.height)
+        want = list(cur)
+        for k, v in enumerate((left, top, width, height)):
             if v is not None:
-                now[attr] = _cm(v)
-        for attr, v in now.items():
-            setattr(sh, attr, v)
+                want[k] = _cm(v)
+        lx, ly, lw, lh = _to_local(want, groups)
+        # a placeholder inherits its box from the layout; write all four, or the unset ones become 0
+        for attr, v in (("left", lx), ("top", ly), ("width", lw), ("height", lh)):
+            setattr(sh, attr, int(round(v)))
+        for g in groups:                              # each group's frame grows to hold its shapes
+            _refit_group(g)
+        l, t, w, h = _slide_box(sh._element, groups) if groups else (sh.left, sh.top, sh.width, sh.height)
         print(f"[deck] slide {slide}, shape {sh.shape_id} {sh.name!r} at "
-              f"{sh.left / EMU_CM:.1f},{sh.top / EMU_CM:.1f} cm, {sh.width / EMU_CM:.1f} x {sh.height / EMU_CM:.1f} cm")
+              f"{l / EMU_CM:.1f},{t / EMU_CM:.1f} cm, {w / EMU_CM:.1f} x {h / EMU_CM:.1f} cm"
+              + (" (inside a group)" if groups else ""))
 
     def style(self, slide: int, shape, size=None, bold=None, color=None, font=None) -> None:
         """Font size (pt), bold, colour and typeface (Latin and Japanese) of every run in a shape,
@@ -546,11 +555,15 @@ class Deck:
             notes = sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip()
             lines.append(f"\n## Slide {n} [{sl.slide_layout.name} / {layout_kind(sl.slide_layout)}]"
                          + (f" notes: {notes[:40]!r}" if notes else ""))
-            for shp in sl.shapes:
-                kind = pc._kind(shp)
+            for shp, depth in _walk(sl.shapes):
+                kind = "group" if shp.shape_type == 6 else pc._kind(shp)
                 ph = f" ph:{shp.placeholder_format.idx}" if shp.is_placeholder else ""
-                box = (f"{shp.left / EMU_CM:.1f},{shp.top / EMU_CM:.1f} {shp.width / EMU_CM:.1f}x{shp.height / EMU_CM:.1f}"
-                       if shp.left is not None and shp.width is not None else "?")
+                if shp.left is not None and shp.width is not None:
+                    grp = _groups_of(shp._element)
+                    bl, bt, bw, bh = _slide_box(shp._element, grp) if grp else (shp.left, shp.top, shp.width, shp.height)
+                    box = f"{bl / EMU_CM:.1f},{bt / EMU_CM:.1f} {bw / EMU_CM:.1f}x{bh / EMU_CM:.1f}"
+                else:
+                    box = "?"
                 extra = ""
                 if shp.has_text_frame and shp.text_frame.text.strip():
                     paras = shp.text_frame.paragraphs
@@ -560,7 +573,7 @@ class Deck:
                     extra = f" {size or '?'}pt {len(paras)} para: {text[:70]!r}"
                 elif getattr(shp, "has_table", False) and shp.has_table:
                     extra = f" {len(shp.table.rows)}x{len(shp.table.columns)}"
-                lines.append(f"- {shp.shape_id} {shp.name!r} [{kind}{ph}] {box}{extra}")
+                lines.append(f"{'  ' * depth}- {shp.shape_id} {shp.name!r} [{kind}{ph}] {box}{extra}")
             for prob in rep.problems.get(n, []):
                 lines.append(f"  ! {prob}")
             try:
@@ -763,6 +776,92 @@ def _add_footers(slide, models: dict) -> list[str]:
         tree.append(el)
         added.append(_FOOTER_TYPES[typ])
     return added
+
+
+def _walk(shapes, depth: int = 0):
+    """Shapes with their nesting depth; a group's shapes follow it."""
+    for sh in shapes:
+        yield sh, depth
+        if sh.shape_type == 6:                      # MSO_SHAPE_TYPE.GROUP
+            yield from _walk(sh.shapes, depth + 1)
+
+
+def _groups_of(el) -> list:
+    """The <p:grpSp> elements around a shape, innermost first."""
+    out, node = [], el.getparent()
+    while node is not None and node.tag == f"{{{_NS['p']}}}grpSp":
+        out.append(node)
+        node = node.getparent()
+    return out
+
+
+def _xfrm_of(el):
+    for path in ("p:spPr/a:xfrm", "p:xfrm", "p:grpSpPr/a:xfrm"):
+        x = el.find(path, _NS)
+        if x is not None:
+            return x
+    return None
+
+
+def _group_map(g):
+    """(off x, off y, ext cx, ext cy, chOff x, chOff y, chExt cx, chExt cy) of a group."""
+    x = g.find("p:grpSpPr/a:xfrm", _NS)
+    vals = []
+    for tag, keys in (("off", "xy"), ("ext", ("cx", "cy")), ("chOff", "xy"), ("chExt", ("cx", "cy"))):
+        e = x.find(f"a:{tag}", _NS)
+        vals += [int(e.get(k)) for k in keys]
+    return vals
+
+
+def _slide_box(el, groups) -> tuple[float, float, float, float]:
+    """A shape's box on the slide, through every group around it."""
+    x = _xfrm_of(el)
+    if x is None or x.find("a:off", _NS) is None:
+        return (0, 0, 0, 0)
+    off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
+    l, t, w, h = int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))
+    for g in groups:
+        ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
+        sx, sy = ex / (cw or 1), ey / (ch or 1)
+        l, t, w, h = ox + (l - cx) * sx, oy + (t - cy) * sy, w * sx, h * sy
+    return l, t, w, h
+
+
+def _to_local(box, groups) -> tuple[float, float, float, float]:
+    """A box on the slide in the coordinates of the innermost group (the reverse of _slide_box)."""
+    l, t, w, h = box
+    for g in reversed(groups):                   # outermost first
+        ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
+        sx, sy = (cw or 1) / (ex or 1), (ch or 1) / (ey or 1)
+        l, t, w, h = cx + (l - ox) * sx, cy + (t - oy) * sy, w * sx, h * sy
+    return l, t, w, h
+
+
+def _refit_group(g) -> None:
+    """Make a group's frame enclose its shapes again, without moving anything on the slide."""
+    boxes = []
+    for child in g:
+        x = _xfrm_of(child)
+        if child.tag.rsplit("}", 1)[-1] in ("nvGrpSpPr", "grpSpPr") or x is None or x.find("a:off", _NS) is None:
+            continue
+        off, ext = x.find("a:off", _NS), x.find("a:ext", _NS)
+        boxes.append((int(off.get("x")), int(off.get("y")), int(off.get("x")) + int(ext.get("cx")),
+                      int(off.get("y")) + int(ext.get("cy"))))
+    if not boxes:
+        return
+    nx, ny = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    nw, nh = max(b[2] for b in boxes) - nx, max(b[3] for b in boxes) - ny
+    ox, oy, ex, ey, cx, cy, cw, ch = _group_map(g)
+    sx, sy = ex / (cw or 1), ey / (ch or 1)
+    x = g.find("p:grpSpPr/a:xfrm", _NS)
+    x.find("a:off", _NS).set("x", str(int(round(ox + (nx - cx) * sx))))
+    x.find("a:off", _NS).set("y", str(int(round(oy + (ny - cy) * sy))))
+    x.find("a:ext", _NS).set("cx", str(int(round(nw * sx))))
+    x.find("a:ext", _NS).set("cy", str(int(round(nh * sy))))
+    x.find("a:chOff", _NS).set("x", str(nx))
+    x.find("a:chOff", _NS).set("y", str(ny))
+    x.find("a:chExt", _NS).set("cx", str(nw))
+    x.find("a:chExt", _NS).set("cy", str(nh))
 
 
 def _copy_tree(part, package, done: dict):

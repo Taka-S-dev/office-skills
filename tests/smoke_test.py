@@ -424,6 +424,45 @@ def deck_markup(d: Path) -> None:
         check("PowerPoint opens decks with links and numbering written by deck", o.count("OK") == 2, o)
 
 
+def deck_groups(d: Path) -> None:
+    """inspect lists the shapes inside a group; place moves one of them to a box given on the
+    slide, also in a group drawn at half size, and the group's frame grows to hold it while
+    the other shape stays where it was on the slide."""
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Cm
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    g = s.shapes.add_group_shape()
+    a = g.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(10), Cm(4), Cm(4), Cm(2)); a.name = "部品A"; a.text_frame.text = "A"
+    b = g.shapes.add_shape(MSO_SHAPE.RECTANGLE, Cm(16), Cm(4), Cm(4), Cm(2)); b.name = "部品B"; b.text_frame.text = "B"
+    g.name = "部品群"
+    # the same group drawn at half size: its shapes keep their own coordinates, the frame scales
+    x = g._element.grpSpPr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}xfrm")
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    x.find(A + "ext").set("cx", str(int(x.find(A + "chExt").get("cx")) // 2))
+    x.find(A + "ext").set("cy", str(int(x.find(A + "chExt").get("cy")) // 2))
+    src = d / "groups.pptx"
+    prs.save(src)
+    dk = deck_mod.Deck(src)
+    import io, contextlib
+    with contextlib.redirect_stdout(io.StringIO()):
+        text = dk.inspect()
+    a_before = deck_mod._slide_box(dk.shape(1, "部品A")._element, deck_mod._groups_of(dk.shape(1, "部品A")._element))
+    dk.place(1, "部品B", left=2, top=12)
+    bb = deck_mod._slide_box(dk.shape(1, "部品B")._element, deck_mod._groups_of(dk.shape(1, "部品B")._element))
+    a_after = deck_mod._slide_box(dk.shape(1, "部品A")._element, deck_mod._groups_of(dk.shape(1, "部品A")._element))
+    gl, gt, gw, gh = deck_mod._slide_box(dk.shape(1, "部品群")._element, [])
+    check("deck inspect shows a group's shapes; place moves a shape inside a scaled group to the slide box asked for",
+          "[group]" in text and "  - " in text and "'B'" in text
+          and abs(bb[0] / 360000 - 2) < 0.01 and abs(bb[1] / 360000 - 12) < 0.01
+          and all(abs(p - q) < 2 for p, q in zip(a_before, a_after))
+          and gl <= bb[0] and gt <= a_after[1] and gl + gw >= a_after[0] + a_after[2] and gt + gh >= bb[1] + bb[3],
+          f"{text}\nB {bb} A {a_before}->{a_after} group {(gl, gt, gw, gh)}")
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1290,6 +1329,7 @@ def main() -> int:
         pptx_estimate(d)
         deck_footers(d)
         deck_markup(d)
+        deck_groups(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

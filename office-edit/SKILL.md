@@ -187,7 +187,7 @@ Pick the way in that fits:
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)`, `chart(n, shape, rows)` | new table in the deck's style; fill a table; replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
-| `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move, resize, restyle, delete, shrink to fit |
+| `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
 | `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
 | `check(slides, render)`, `render(out, slides, before)` | the layout check; slide pictures, one sheet of all, before/after |
