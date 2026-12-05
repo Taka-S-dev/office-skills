@@ -622,6 +622,35 @@ def pptx_font_learning(d: Path) -> None:
         pc._learned.data = None
 
 
+def pptx_consistency(d: Path) -> None:
+    """--consistency lists what differs between slides of one layout (a moved title, another body
+    size), fonts and colours outside the theme and edges that almost line up; a tidy deck has none."""
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Cm, Pt
+    prs = Presentation()
+    for k in range(4):
+        s = prs.slides.add_slide(prs.slide_layouts[1])
+        s.shapes.title.text = f"題{k}"
+        s.placeholders[1].text = "本文の要点"
+    prs.save(d / "tidy.pptx")
+    s3, s4 = prs.slides[2], prs.slides[3]
+    s3.shapes.title.top = s3.shapes.title.top + Cm(1)
+    for r in s4.placeholders[1].text_frame.paragraphs[0].runs:
+        r.font.size, r.font.name = Pt(20), "Meiryo"
+        r.font.color.rgb = RGBColor(0xFF, 0x00, 0x00)
+    a = s4.shapes.add_textbox(Cm(2.0), Cm(14), Cm(6), Cm(1)); a.name = "注記A"; a.text_frame.text = "注記"
+    b = s4.shapes.add_textbox(Cm(2.2), Cm(16), Cm(6), Cm(1)); b.name = "注記B"; b.text_frame.text = "注記"
+    prs.save(d / "untidy.pptx")
+    o = run(EDIT / "pptx_check.py", d / "untidy.pptx", "--engine", "estimate", "--consistency", expect_ok=False)
+    tidy = run(EDIT / "pptx_check.py", d / "tidy.pptx", "--engine", "estimate", "--consistency", expect_ok=False)
+    check("pptx_check --consistency: moved title, odd body size, foreign font and colour, near-miss edges",
+          'Title placed differently from the other "Title and Content" slides: slide(s) 3' in o
+          and "20 pt on slide(s) 4" in o and "Font outside the theme: Meiryo on slide(s) 4" in o
+          and "#FF0000 on slide(s) 4" in o and "'注記A' and '注記B' left edges differ by 0.20 cm" in o
+          and "Consistency" not in tidy, o + tidy)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1500,6 +1529,7 @@ def main() -> int:
         deck_autofit(d)
         pptx_rotation(d)
         pptx_font_learning(d)
+        pptx_consistency(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

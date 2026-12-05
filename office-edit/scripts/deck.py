@@ -551,6 +551,19 @@ class Deck:
                             rpr.append(ea)
                         ea.set("typeface", font)
 
+    def restore(self, slide: int, shape) -> None:
+        """Put a placeholder back where its layout places it, at the layout's size (it was moved
+        or resized on this slide only)."""
+        sh = self.shape(slide, shape)
+        if not sh.is_placeholder:
+            raise EditError(f"shape {sh.shape_id} {sh.name!r} is not a placeholder; it has no layout position")
+        sppr = sh._element.find("p:spPr", _NS)
+        x = sppr.find("a:xfrm", _NS) if sppr is not None else None
+        if x is not None:
+            sppr.remove(x)
+        print(f"[deck] slide {slide}, shape {sh.shape_id} {sh.name!r} back at its layout's position "
+              f"{sh.left / EMU_CM:.1f},{sh.top / EMU_CM:.1f} cm")
+
     def remove(self, slide: int, shape) -> None:
         sh = self.shape(slide, shape)
         gone = pe.remove_shape(self.slide(slide), sh)
@@ -777,16 +790,21 @@ class Deck:
             made = sheets + made
         return made
 
-    def check(self, slides=None, render=None, engine: str = "auto", quiet: bool = False):
+    def check(self, slides=None, render=None, engine: str = "auto", quiet: bool = False,
+              consistency: bool = False):
         """Save to a temporary copy and run pptx_check on it: text that does not fit, shapes
         drawn over each other, shapes off the slide. render: a folder for a PNG per slide
-        (needs PowerPoint) to look at. Prints the report and returns it."""
+        (needs PowerPoint) to look at. consistency: also list what differs between slides of one
+        layout (title placement and size, body size), fonts and colours outside the theme, and
+        edges that almost line up. Prints the report and returns it."""
         import pptx_check as pc
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td) / (self.path.stem + "_check.pptx")
             self.prs.save(tmp)
-            rep = pc.check(tmp, pc.parse_slides(str(slides)) if slides else None, engine,
-                           Path(render) if render else None)
+            only = pc.parse_slides(str(slides)) if slides else None
+            rep = pc.check(tmp, only, engine, Path(render) if render else None)
+            if consistency:
+                rep.advice = pc.consistency(self.prs, only)
             if not quiet:
                 print(pc.to_markdown(tmp, rep))
         return rep
@@ -1121,7 +1139,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 # -- CLI -------------------------------------------------------------------------------------
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
-       "chart", "add_text", "notes", "place", "style", "remove", "fit", "fit_all")
+       "chart", "add_text", "notes", "place", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:

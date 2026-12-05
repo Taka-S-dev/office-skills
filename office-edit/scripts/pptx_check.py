@@ -130,6 +130,7 @@ class Report:
     on_top: dict[int, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     renders: list[str] = field(default_factory=list)
+    advice: list[str] = field(default_factory=list)     # --consistency: what differs between slides
 
 
 def parse_slides(spec: str | None) -> set[int] | None:
@@ -948,6 +949,110 @@ def check(src: Path, slides: set[int] | None = None, engine: str = "auto", rende
     return rep
 
 
+# -- consistency across slides --------------------------------------------------------------------
+
+NEAR_MIN_CM, NEAR_MAX_CM = 0.05, 0.4   # edges this far apart look misaligned rather than placed apart
+
+
+def _pages(nums) -> str:
+    nums = sorted(set(nums))
+    return ", ".join(map(str, nums[:12])) + (f" (+{len(nums) - 12})" if len(nums) > 12 else "")
+
+
+def consistency(prs, slides: set[int] | None = None) -> list[str]:
+    """What differs between slides that a reader sees as untidy: titles moved or sized apart from
+    the rest, body text in another size, fonts and colours outside the theme, shapes whose
+    edges almost line up. Advice, not errors: a difference may be meant."""
+    from collections import Counter, defaultdict
+    from pptx.enum.shapes import PP_PLACEHOLDER as P
+    out: list[str] = []
+    title_box = defaultdict(list)     # layout name -> [(slide, box)]
+    title_size, body_size = defaultdict(list), defaultdict(list)
+    fonts, colours = defaultdict(set), defaultdict(set)
+    theme = {}
+    for m in prs.slide_masters:
+        try:
+            theme.update({k: v for k, v in _theme_fonts_of(m).items() if v})
+        except Exception:
+            pass
+    theme_fonts = {v.lower() for v in theme.values()}
+    palette = set()
+    for m in prs.slide_masters:
+        try:
+            from lxml import etree
+            part = next(r.target_part for r in m.part.rels.values() if r.reltype.endswith("/theme"))
+            root = etree.fromstring(part.blob, etree.XMLParser(resolve_entities=False, no_network=True))
+            for c in root.iter(f"{{{_NS['a']}}}srgbClr", f"{{{_NS['a']}}}sysClr"):
+                palette.add((c.get("lastClr") or c.get("val") or "").upper())
+        except Exception:
+            pass
+    for n, slide in enumerate(prs.slides, start=1):
+        if slides and n not in slides:
+            continue
+        for sh in slide.shapes:
+            if sh.is_placeholder and sh.placeholder_format.type in (P.TITLE, P.CENTER_TITLE) and sh.left is not None:
+                title_box[slide.slide_layout.name].append((n, (sh.left, sh.top, sh.width, sh.height)))
+                if sh.has_text_frame and sh.text_frame.text.strip():
+                    size = next((r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size), None) \
+                        or _style_size(sh, 0)
+                    if size:
+                        title_size[(slide.slide_layout.name, size)].append(n)
+            elif sh.is_placeholder and sh.placeholder_format.type in (P.BODY, P.OBJECT) and sh.has_text_frame \
+                    and sh.text_frame.text.strip():
+                p0 = next((p for p in sh.text_frame.paragraphs if p.level == 0 and p.text.strip()), None)
+                if p0 is not None:
+                    size = next((r.font.size.pt for r in p0.runs if r.font.size), None) or _style_size(sh, 0)
+                    if size:
+                        body_size[(slide.slide_layout.name, size)].append(n)
+            for e in sh._element.iter(f"{{{_NS['a']}}}latin", f"{{{_NS['a']}}}ea"):
+                t = (e.get("typeface") or "").strip()
+                if t and not t.startswith("+") and t.lower() not in theme_fonts:
+                    fonts[t].add(n)
+            for rpr in sh._element.iter(f"{{{_NS['a']}}}rPr"):
+                c = rpr.find("a:solidFill/a:srgbClr", _NS)
+                if c is not None and c.get("val", "").upper() not in palette:
+                    colours[c.get("val").upper()].add(n)
+    for layout, boxes in title_box.items():
+        common = Counter(b for _, b in boxes).most_common(1)[0][0] if boxes else None
+        moved = [n for n, b in boxes if common and max(abs(x - y) for x, y in zip(b, common)) > 0.2 * 360000]
+        if moved and len(boxes) > 2:
+            out.append(f"Title placed differently from the other \"{layout}\" slides: slide(s) {_pages(moved)}")
+    # sizes are compared between slides of one layout: a title slide's or a section's title is
+    # meant to be larger than a content slide's, and two designs in one deck differ on purpose
+    for label, by in (("Title", title_size), ("Body text", body_size)):
+        layouts = defaultdict(dict)
+        for (layout, size), ns in by.items():
+            layouts[layout][size] = ns
+        for layout, sizes in layouts.items():
+            if len(sizes) < 2:
+                continue
+            main_size = max(sizes, key=lambda k: len(sizes[k]))
+            others = "; ".join(f"{k:g} pt on slide(s) {_pages(v)}" for k, v in sorted(sizes.items()) if k != main_size)
+            out.append(f"{label} size on \"{layout}\" slides: {main_size:g} pt on most, {others}")
+    for f, ns in sorted(fonts.items()):
+        out.append(f"Font outside the theme: {f} on slide(s) {_pages(ns)}")
+    if colours:
+        shown = sorted(colours.items(), key=lambda kv: -len(kv[1]))[:6]
+        out.append("Text colours outside the theme palette: "
+                   + "; ".join(f"#{c} on slide(s) {_pages(v)}" for c, v in shown))
+    for n, slide in enumerate(prs.slides, start=1):
+        if slides and n not in slides:
+            continue
+        boxes = [(sh.name, sh.left, sh.top, sh.width, sh.height) for sh in slide.shapes
+                 if sh.left is not None and sh.width is not None and sh.width > 360000 and not _hidden(sh)]
+        seen = set()
+        for i, a in enumerate(boxes):
+            for b in boxes[i + 1:]:
+                for edge, va, vb in (("left", a[1], b[1]), ("top", a[2], b[2])):
+                    gap = abs(va - vb) / 360000
+                    key = (edge, frozenset((a[0], b[0])))
+                    if NEAR_MIN_CM < gap < NEAR_MAX_CM and key not in seen:
+                        seen.add(key)
+                        out.append(f"Slide {n}: {a[0]!r} and {b[0]!r} {edge} edges differ by {gap:.2f} cm "
+                                   "(almost aligned)")
+    return out
+
+
 def to_markdown(src: Path, rep: Report) -> str:
     how = "text measured by PowerPoint" if rep.engine == "powerpoint" else "text heights estimated (no PowerPoint)"
     n_prob = sum(len(v) for v in rep.problems.values())
@@ -960,6 +1065,9 @@ def to_markdown(src: Path, rep: Report) -> str:
         out += [f"- {x}" for x in rep.problems.get(n, [])]
         out += [f"- Placed on top (check it is meant): {x}" for x in rep.on_top.get(n, [])]
         out.append("")
+    if rep.advice:
+        out += ["## Consistency (advice: differences between slides that may or may not be meant)", ""]
+        out += [f"- {x}" for x in rep.advice] + [""]
     if rep.renders:
         out += ["Pictures of the slides to look at:", ""] + [f"- {p}" for p in rep.renders] + [""]
     return "\n".join(out)
@@ -973,14 +1081,20 @@ def main(argv=None) -> int:
                     help="auto: PowerPoint when it is there, else estimate")
     ap.add_argument("--render", type=Path, metavar="DIR", help="also write slide-NNN.png of the checked slides (PowerPoint)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--consistency", action="store_true",
+                    help="also list differences between slides: title placement and size, body text size, "
+                         "fonts and colours outside the theme, edges that almost line up")
     a = ap.parse_args(argv)
     if not a.file.exists():
         sys.exit(f"[pptx_check] file not found: {a.file}")
     rep = check(a.file, parse_slides(a.slides), a.engine, a.render)
+    if a.consistency:
+        from pptx import Presentation
+        rep.advice = consistency(Presentation(a.file), parse_slides(a.slides))
     if a.json:
         print(json.dumps({"file": str(a.file), "engine": rep.engine, "slides": rep.slides,
                           "problems": rep.problems, "on_top": rep.on_top, "notes": rep.notes,
-                          "renders": rep.renders}, ensure_ascii=False, indent=1))
+                          "renders": rep.renders, "consistency": rep.advice}, ensure_ascii=False, indent=1))
     else:
         print(to_markdown(a.file, rep))
     return 1 if rep.problems else 0

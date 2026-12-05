@@ -69,6 +69,7 @@ rather than guessing.
    | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
+   | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
    | Insert or delete rows / columns in Excel, formulas and tables following (行を追加して); then fill them with xlsx_set | `python <skill>/scripts/xlsx_rows.py book.xlsx insert "売上!6" --count 2 --dry-run`, then without `--dry-run` (add `--extend` when the new rows belong to the list above a total) |
    | Recalculate and check formula errors | `python <skill>/scripts/recalc.py book.xlsx` |
@@ -195,6 +196,7 @@ Pick the way in that fits:
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
 | `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)`, `fit_all(slides, min_size=12)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
+| `restore(n, shape)` | a moved placeholder back to its layout's position and size |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
 | `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
 | `check(slides, render)`, `render(out, slides, before)` | the layout check; slide pictures, one sheet of all, before/after |
