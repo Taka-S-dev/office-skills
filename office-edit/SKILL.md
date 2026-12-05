@@ -115,8 +115,10 @@ rather than guessing.
      again, so a longer sentence spills out of its box and over the picture below without any
      error; this check is the only place it shows. Fix each problem (shorten the text, resize or
      move the shape, `pptx_edit.py fit`) and run it again until the status is OK. Where
-     PowerPoint is installed it measures the text; elsewhere the heights are estimated, which
-     the report says. Look at the `--render` picture of every slide you changed and of every
+     PowerPoint is installed it measures the text; elsewhere the heights are estimated from the
+     fonts' character widths, the template's spacing and Japanese line-break rules (checked
+     against PowerPoint: never more than a few percent short, sometimes a line over, so an
+     estimated problem near the limit may be a false alarm, but a missed one is unlikely). Look at the `--render` picture of every slide you changed and of every
      "placed on top" item before saying the deck is done,
    - nothing you did not touch disappeared (charts, images, macros).
    Then tell the user what changed, cell by cell or pattern by pattern, and what you verified.

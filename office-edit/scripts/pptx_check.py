@@ -345,10 +345,271 @@ def _style_size(sh, level: int) -> float | None:
     return _sz(e)
 
 
-def _char_w(c: str) -> float:
+def _ppr_chain(sh, p_el, level: int) -> list:
+    """Paragraph property elements that apply to a paragraph, nearest first: its own pPr, the
+    shape's list style, the layout's and master's placeholder of the same kind, then the
+    master's text style (placeholders) or the presentation's default text style (text boxes)."""
+    lvl = f"a:lvl{level + 1}pPr"
+    out = []
+    own = p_el.find("a:pPr", _NS)
+    if own is not None:
+        out.append(own)
+    e = sh._element.find(f".//p:txBody/a:lstStyle/{lvl}", _NS)
+    if e is not None:
+        out.append(e)
+    if getattr(sh, "is_placeholder", False):
+        try:
+            base = sh._base_placeholder
+        except Exception:
+            base = None
+        for _ in range(3):
+            if base is None:
+                break
+            e = base._element.find(f".//p:txBody/a:lstStyle/{lvl}", _NS)
+            if e is not None:
+                out.append(e)
+            try:
+                base = base._base_placeholder
+            except Exception:
+                base = None
+        try:
+            master = sh.part.slide.slide_layout.slide_master
+            ph_type = str(sh.placeholder_format.type)
+            style = ("titleStyle" if "TITLE" in ph_type and "SUB" not in ph_type
+                     else "bodyStyle" if any(k in ph_type for k in ("BODY", "OBJECT", "SUBTITLE")) else "otherStyle")
+            e = master._element.find(f"p:txStyles/p:{style}/{lvl}", _NS)
+            if e is not None:
+                out.append(e)
+        except Exception:
+            pass
+    else:
+        try:
+            pres = sh.part.package.presentation_part._element
+            e = pres.find(f"p:defaultTextStyle/{lvl}", _NS)
+            if e is not None:
+                out.append(e)
+        except Exception:
+            pass
+    return out
+
+
+def _first(chain, fn):
+    for e in chain:
+        v = fn(e)
+        if v is not None:
+            return v
+    return None
+
+
+def _spacing(e, tag: str):
+    """a:spcBef / a:spcAft / a:lnSpc on e as ("pt", points) or ("pct", fraction), else None."""
+    s = e.find(f"a:{tag}", _NS)
+    if s is None:
+        return None
+    pts, pct = s.find("a:spcPts", _NS), s.find("a:spcPct", _NS)
+    if pts is not None:
+        return ("pt", int(pts.get("val")) / 100)
+    if pct is not None:
+        return ("pct", int(pct.get("val")) / 100000)
+    return None
+
+
+LINE_HEIGHT = 1.2      # a line's height as a multiple of the font size, before line spacing
+
+
+def _line_height(sh) -> float:
+    return LINE_HEIGHT
+
+
+# Average advance of a character, in em, by font and class, measured in PowerPoint at 20 pt:
+# lower, upper, digit, space, kanji, kana, Japanese punctuation, ASCII punctuation.
+# A font not listed is treated as a slightly wide Yu Gothic, so an unknown font errs towards
+# reporting text as too long rather than missing it.
+FONT_WIDTHS = {
+    "calibri": (0.464, 0.561, 0.517, 0.225, 1.012, 1.011, 1.028, 0.377),
+    "calibri light": (0.457, 0.553, 0.517, 0.225, 1.012, 1.011, 1.028, 0.369),
+    "arial": (0.503, 0.689, 0.57, 0.275, 1.014, 1.014, 1.034, 0.407),
+    "segoe ui": (0.498, 0.623, 0.551, 0.275, 1.014, 1.014, 1.034, 0.392),
+    "游ゴシック": (0.52, 0.68, 0.571, 0.287, 1.015, 1.014, 1.036, 0.447),
+    "yu gothic": (0.52, 0.68, 0.571, 0.287, 1.015, 1.014, 1.036, 0.447),
+    "游ゴシック light": (0.477, 0.645, 0.552, 0.287, 1.015, 1.014, 1.036, 0.408),
+    "yu gothic light": (0.477, 0.645, 0.552, 0.287, 1.015, 1.014, 1.036, 0.408),
+    "yu gothic ui": (0.498, 0.623, 0.551, 0.275, 1.014, 0.765, 0.762, 0.392),
+    "メイリオ": (0.554, 0.687, 0.636, 0.337, 1.018, 1.017, 1.042, 0.524),
+    "meiryo": (0.554, 0.687, 0.636, 0.337, 1.018, 1.017, 1.042, 0.524),
+    "meiryo ui": (0.554, 0.687, 0.636, 0.337, 1.018, 0.771, 0.77, 0.524),
+    "ｍｓ ｐゴシック": (0.469, 0.625, 0.515, 0.306, 1.016, 0.892, 0.579, 0.38),
+    "ms pgothic": (0.469, 0.625, 0.515, 0.306, 1.016, 0.892, 0.579, 0.38),
+    "ｍｓ ゴシック": (0.509, 0.519, 0.525, 0.5, 1.026, 1.025, 1.062, 0.562),
+    "ms gothic": (0.509, 0.519, 0.525, 0.5, 1.026, 1.025, 1.062, 0.562),
+    "biz udpゴシック": (0.631, 0.774, 0.766, 0.331, 1.017, 0.944, 0.566, 0.528),
+    "biz udゴシック": (0.509, 0.519, 0.525, 0.5, 1.026, 1.025, 1.062, 0.562),
+    "游明朝": (0.491, 0.721, 0.557, 0.262, 1.014, 1.013, 1.033, 0.467),
+    "yu mincho": (0.491, 0.721, 0.557, 0.262, 1.014, 1.013, 1.033, 0.467),
+    "ｍｓ ｐ明朝": (0.46, 0.65, 0.515, 0.306, 1.016, 0.876, 0.579, 0.417),
+    "ｍｓ 明朝": (0.509, 0.519, 0.525, 0.5, 1.026, 1.025, 1.062, 0.562),
+    "times new roman": (0.45, 0.678, 0.512, 0.25, 1.013, 1.012, 1.031, 0.391),
+    "century": (0.523, 0.738, 0.57, 0.275, 1.014, 1.014, 1.034, 0.4),
+    "verdana": (0.57, 0.7, 0.655, 0.35, 1.018, 1.018, 1.044, 0.546),
+    "tahoma": (0.497, 0.62, 0.559, 0.312, 1.016, 1.016, 1.039, 0.461),
+}
+_UNKNOWN = tuple(round(v * 1.04, 3) for v in FONT_WIDTHS["游ゴシック"])
+
+
+def _widths(font: str | None) -> tuple:
+    if not font:            # the theme leaves it to Office: Yu Gothic in current Japanese Office
+        return FONT_WIDTHS["游ゴシック"]
+    return FONT_WIDTHS.get(font.strip().lower(), _UNKNOWN)
+
+
+def _char_class(c: str) -> int | None:
+    """Index into a FONT_WIDTHS entry, or None for a character the East Asian font draws."""
+    o = ord(c)
+    if "a" <= c <= "z":
+        return 0
+    if "A" <= c <= "Z":
+        return 1
+    if "0" <= c <= "9":
+        return 2
     if c == " ":
-        return 0.3
-    return 1.0 if unicodedata.east_asian_width(c) in ("W", "F") else 0.55
+        return 3
+    if o < 0x2E80:
+        return 7 if c in ".,:;!?()[]{}-_/%'\"&*+=<>@#$^|~`" else 0
+    return None
+
+
+def _east_class(c: str) -> int:
+    o = ord(c)
+    if 0x3040 <= o <= 0x30FF or 0xFF66 <= o <= 0xFF9F:
+        return 5                      # kana
+    if 0x3000 <= o <= 0x303F or 0xFF01 <= o <= 0xFF0F or 0xFF1A <= o <= 0xFF20:
+        return 6                      # Japanese punctuation and full-width symbols
+    return 4                          # kanji and other full-width characters
+
+
+def char_em(c: str, latin: str | None, east: str | None) -> float:
+    k = _char_class(c)
+    if k is not None:
+        return _widths(latin)[k]
+    w = _widths(east)
+    return w[_east_class(c)] if unicodedata.east_asian_width(c) in ("W", "F", "A") else w[0]
+
+
+WRAP_MARGIN = 0.97     # share of a line's width the estimate fills before wrapping
+
+# Japanese line breaking (kinsoku): these never start a line, these never end one
+_NO_START = set("、。，．・：；？！‐ー～…‥）〕］｝〉》」』】ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ％!%),.:;?]}")
+_NO_END = set("（〔［｛〈《「『【([{")
+
+
+def _units(pieces):
+    """Group characters the way PowerPoint keeps them together on a line: a Latin word, a
+    full-width character with the punctuation that may not start a line after it (and the
+    opening bracket that may not end one before it). [(width, is_space, newline)]"""
+    out, word, pending_open = [], 0.0, 0.0
+    for c, size, lat, ea in pieces:
+        if c in "\v\n":
+            if word:
+                out.append([word, False, False]); word = 0.0
+            out.append([0.0, False, True])
+            continue
+        w = char_em(c, lat, ea) * size
+        latin_word = _char_class(c) not in (None, 3) and c not in _NO_END
+        if c == " ":
+            if word:
+                out.append([word, False, False]); word = 0.0
+            out.append([w, True, False])
+        elif latin_word:
+            word += w
+        else:
+            if word:
+                out.append([word, False, False]); word = 0.0
+            if c in _NO_END:
+                pending_open += w
+            elif c in _NO_START and out and not out[-1][1] and not out[-1][2]:
+                out[-1][0] += w
+            else:
+                out.append([w + pending_open, False, False]); pending_open = 0.0
+    if word:
+        out.append([word, False, False])
+    if pending_open:
+        out.append([pending_open, False, False])
+    return out
+
+
+def wrap_lines(pieces, line_w: float, start: float, wrap: bool) -> tuple[int, float]:
+    """(lines, widest line) for a paragraph's characters in a line line_w wide. Widths are
+    averages per character class, so a line that nearly fits is taken to wrap: missing an
+    overflow is worse than reporting one line too many."""
+    line_w *= WRAP_MARGIN
+    lines, x, widest = 1, start, 0.0
+    for w, space, newline in _units(pieces):
+        if newline:
+            widest, lines, x = max(widest, x), lines + 1, 0.0
+            continue
+        if wrap and x + w > line_w and x > 0 and not space:   # a space at a line's end hangs
+            widest, lines, x = max(widest, x), lines + 1, 0.0
+        while wrap and w > line_w:                              # a word longer than the line
+            widest, lines, w = line_w, lines + 1, w - line_w
+        x += w
+    return lines, max(widest, x)
+
+
+def _theme_fonts(sh) -> dict:
+    """{"+mn-lt": ..., "+mn-ea": ..., "+mj-lt": ..., "+mj-ea": ...} from the slide's theme."""
+    cache = getattr(_theme_fonts, "cache", None)
+    if cache is None:
+        cache = _theme_fonts.cache = {}
+    try:
+        master = sh.part.slide.slide_layout.slide_master
+    except Exception:
+        try:
+            master = sh.part.package.presentation_part.presentation.slide_masters[0]
+        except Exception:
+            return {}
+    key = id(master.part)
+    if key in cache:
+        return cache[key]
+    out = {}
+    try:
+        from lxml import etree
+        theme = next(r.target_part for r in master.part.rels.values() if r.reltype.endswith("/theme"))
+        root = etree.fromstring(theme.blob, etree.XMLParser(resolve_entities=False, no_network=True))
+        for kind, tag in (("mn", "minorFont"), ("mj", "majorFont")):
+            f = root.find(f".//a:fontScheme/a:{tag}", _NS)
+            if f is None:
+                continue
+            lat, ea = f.find("a:latin", _NS), f.find("a:ea", _NS)
+            out[f"+{kind}-lt"] = lat.get("typeface") if lat is not None else None
+            # An empty East Asian font means Office's own default; PowerPoint does not take the
+            # theme's script="Jpan" entry for it (measured), so it stays unknown and is
+            # estimated on the wide side.
+            out[f"+{kind}-ea"] = ea.get("typeface") if ea is not None and ea.get("typeface") else None
+    except Exception:
+        pass
+    cache[key] = out
+    return out
+
+
+def _run_fonts(sh, rpr, chain) -> tuple[str | None, str | None]:
+    """(Latin font, East Asian font) of a run: its own, the paragraph style's, then the theme's
+    (headings for a title placeholder, body text otherwise)."""
+    def pick(tag):
+        for e in ([rpr] if rpr is not None else []) + [c.find("a:defRPr", _NS) for c in chain]:
+            if e is None:
+                continue
+            f = e.find(f"a:{tag}", _NS)
+            if f is not None and f.get("typeface"):
+                return f.get("typeface")
+        return None
+    title = getattr(sh, "is_placeholder", False) and "TITLE" in str(sh.placeholder_format.type) \
+        and "SUB" not in str(sh.placeholder_format.type)
+    theme = _theme_fonts(sh)
+    lat, ea = pick("latin"), pick("ea")
+    kind = "mj" if title else "mn"
+    lat = theme.get(lat, lat) if lat and lat.startswith("+") else lat or theme.get(f"+{kind}-lt")
+    ea = theme.get(ea, ea) if ea and ea.startswith("+") else ea or theme.get(f"+{kind}-ea")
+    return lat, ea
 
 
 def estimate(it: Item) -> None:
@@ -368,28 +629,38 @@ def estimate(it: Item) -> None:
     wrap = body is None or body.get("wrap") != "none"
     width = max(it.box.w - ins["lIns"] - ins["rIns"], 1.0)
     need, used = 0.0, 0.0
-    for p in tf.paragraphs:
-        size = None
-        for r in p.runs:
-            size = size or _sz(r._r.find("a:rPr", _NS))
-        size = size or _sz(p._p.find("a:pPr/a:defRPr", _NS)) or _style_size(sh, p.level) or 18.0
-        size *= scale
-        mar = p._p.find("a:pPr", _NS)
-        indent = int(mar.get("marL")) / EMU_PT if mar is not None and mar.get("marL") else 0.0
-        line_w = max(width - indent, size)
-        lines, x = 1, 0.0
-        for c in p.text:
-            if c in "\v\n":
-                lines, x = lines + 1, 0.0
-                continue
-            cw = _char_w(c) * size
-            if wrap and x + cw > line_w and x > 0:
-                used, lines, x = max(used, x), lines + 1, 0.0
-            x += cw
-        used = max(used, x + indent)
-        spc = p._p.find("a:pPr/a:lnSpc/a:spcPct", _NS)
-        factor = int(spc.get("val")) / 100000 if spc is not None else 1.0
-        need += lines * size * 1.2 * factor
+    paras = tf.paragraphs
+    line_h = _line_height(sh)
+    for i, p in enumerate(paras):
+        chain = _ppr_chain(sh, p._p, p.level)
+        base = _first(chain, lambda e: _sz(e.find("a:defRPr", _NS))) or _style_size(sh, p.level) or 18.0
+        # each run in its own size and fonts; a line is as tall as its largest text
+        pieces = []
+        for child in p._p:
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "br":
+                pieces.append(("\n", base, None, None))
+            elif tag in ("r", "fld"):
+                rpr = child.find("a:rPr", _NS)
+                rsize = (_sz(rpr) or base) * scale
+                lat, ea = _run_fonts(sh, rpr, chain)
+                t = child.find("a:t", _NS)
+                pieces += [(c, rsize, lat, ea) for c in (t.text or "" if t is not None else "")]
+        size = max((pc[1] for pc in pieces), default=base * scale)
+        mar_l = _first(chain, lambda e: int(e.get("marL")) / EMU_PT if e.get("marL") else None) or 0.0
+        first = _first(chain, lambda e: int(e.get("indent")) / EMU_PT if e.get("indent") else None) or 0.0
+        line_w = max(width - mar_l, size)
+        lines, widest = wrap_lines(pieces, line_w, max(0.0, first), wrap)
+        used = max(used, widest + mar_l)
+        ln = _first(chain, lambda e: _spacing(e, "lnSpc"))
+        one = ln[1] if ln and ln[0] == "pt" else size * line_h * (ln[1] if ln else 1.0)
+        need += lines * one
+        if i:                                   # space before the first paragraph is not drawn
+            bef = _first(chain, lambda e: _spacing(e, "spcBef"))
+            need += (bef[1] if bef[0] == "pt" else bef[1] * size * line_h) if bef else 0.0
+        if i < len(paras) - 1:
+            aft = _first(chain, lambda e: _spacing(e, "spcAft"))
+            need += (aft[1] if aft[0] == "pt" else aft[1] * size * line_h) if aft else 0.0
     it.need_h = need
     it.room_h = it.box.h - ins["tIns"] - ins["bIns"]
     it.estimated = True

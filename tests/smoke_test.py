@@ -304,6 +304,57 @@ def pptx_replace_more(d: Path) -> None:
     check("pptx_replace: a chart's title is replaced", t == "株式会社B の売上" and "[incl. chart=1]" in o, o + t)
 
 
+def pptx_estimate(d: Path) -> None:
+    """Without PowerPoint the text height is estimated from per-font character widths, the
+    template's spacing and indents, word wrapping and Japanese line-break rules. Where PowerPoint
+    is installed, the estimate is compared with its measurement: it must never be much lower
+    (that is an overflow missed)."""
+    sys.path.insert(0, str(EDIT))
+    import pptx_check as pc
+    from pptx import Presentation
+    from pptx.util import Pt
+    # Japanese punctuation stays with the character before it; an English word is not split
+    units = pc._units([(c, 10.0, "Calibri", "游ゴシック") for c in "「あい」う。"])
+    words = pc._units([(c, 10.0, "Calibri", None) for c in "aa bbbbbbbb"])
+    check("estimate: a closing mark stays with the character before it, an opening one with the next, a word is whole",
+          len(units) == 3 and len(words) == 3 and words[2][0] > words[0][0] * 3, str(units) + str(words))
+    two = pc.wrap_lines([(c, 10.0, "Calibri", None) for c in "aaaa"], 19.0, 0, True)[0]   # 18.6 pt wide
+    check("estimate: a line that nearly fills is taken to wrap", two == 2, str(two))
+    check("estimate: widths by font (Calibri narrower than Meiryo), an empty theme font is Office's default",
+          pc.char_em("a", "Calibri", None) < pc.char_em("a", "メイリオ", None)
+          and pc.char_em("あ", None, None) == pc.FONT_WIDTHS["游ゴシック"][5], "")
+    prs = Presentation()
+    texts = ["当社の売上は前年比で増加しました。新規顧客の獲得とサービス改善が寄与しています。" * 2,
+             "Revenue grew 12% year on year, driven by new customers and better service. " * 3,
+             "一行目の要点\n  下の段の説明が少し長めに続きます。英語 mixed text も入ります\n二つ目の要点"]
+    for k, t in enumerate(texts):
+        for size in (14, 24):
+            s = prs.slides.add_slide(prs.slide_layouts[1])
+            s.shapes.title.text = "題"
+            body = s.placeholders[1].text_frame
+            lines = t.split("\n")
+            body.text = lines[0].strip()
+            for ln in lines[1:]:
+                para = body.add_paragraph()
+                para.text = ln.strip()
+                para.level = 1 if ln.startswith("  ") else 0
+            for para in body.paragraphs:
+                for r in para.runs:
+                    r.font.size = Pt(size)
+    path = d / "estimate.pptx"
+    prs.save(path)
+    ratios = []
+    if have_powerpoint():
+        m, why = pc.measure_powerpoint(path, None, None)
+        for n, s in enumerate(Presentation(path).slides, 1):
+            for it in pc.collect(s, n):
+                if it.kind == "text" and it.text != "題" and m and (n, it.id) in m[0]:
+                    pc.estimate(it)
+                    ratios.append(round(it.need_h / float(m[0][(n, it.id)]["th"]), 2))
+        check("estimate vs PowerPoint: never more than 5% short, at most 30% over", ratios and min(ratios) >= 0.95
+              and max(ratios) <= 1.3, str(ratios))
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1167,6 +1218,7 @@ def main() -> int:
         deck_api(d)
         pptx_animations(d)
         pptx_replace_more(d)
+        pptx_estimate(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

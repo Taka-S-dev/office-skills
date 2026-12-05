@@ -516,11 +516,11 @@ class Deck:
             f = root.find(f".//a:fontScheme/a:{kind}Font", _NS)
             if f is not None:
                 lat, ea = f.find("a:latin", _NS), f.find("a:ea", _NS)
-                jpan = f.find("a:font[@script='Jpan']", _NS)   # the ea entry is often empty and this one holds it
+                # an empty one is Office's default Japanese font (Yu Gothic in current Office);
+                # PowerPoint does not use the theme's script="Jpan" entry in its place
                 out["fonts"]["headings" if kind == "major" else "body"] = {
                     "latin": lat.get("typeface") if lat is not None else None,
-                    "east_asian": (ea.get("typeface") if ea is not None else None)
-                    or (jpan.get("typeface") if jpan is not None else None)}
+                    "east_asian": (ea.get("typeface") if ea is not None else None) or "Office default"}
         return out
 
     def inspect(self, slides=None) -> str:
