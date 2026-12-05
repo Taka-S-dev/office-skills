@@ -122,6 +122,81 @@ def xlsx_cells(d: Path) -> None:
               and "tables=1 header=税込価格" in o, o)
 
 
+def docx_edits(d: Path) -> None:
+    """docx_replace: a replacement holding the old text ends, a picture between two runs of a
+    match stays, footnotes and text boxes are searched (a text box Word also stores in its older
+    form counts once), and --track writes changes Word lists as revisions."""
+    import docx
+    from docx.shared import Mm
+    rep = EDIT / "docx_replace.py"
+    base = d / "edit_base.docx"
+    bd = docx.Document()
+    bd.add_paragraph("1. 概要")
+    bd.add_paragraph("これは概要の段落です。")
+    bd.save(base)
+    work = d / "loop.docx"
+    shutil.copyfile(base, work)
+    try:
+        r = subprocess.run([PY, str(rep), str(work), "--replace", "概要=概要と背景", "--no-backup"],
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        o = r.stdout + r.stderr
+    except subprocess.TimeoutExpired:
+        o = "timed out"
+    check("docx_replace: a replacement that contains the old text is made once and ends",
+          "2  '概要' -> '概要と背景'" in o and "概要と背景と背景" not in run(READ, work), o)
+
+    pic = docx.Document()
+    p = pic.add_paragraph()
+    p.add_run("前")
+    p.add_run().add_picture(str(d / "red.png"), width=Mm(10))
+    p.add_run("後")
+    pic.save(d / "pic.docx")
+    o = run(rep, d / "pic.docx", "--replace", "前後=前と後", "--no-backup")
+    body = zipfile.ZipFile(d / "pic.docx").read("word/document.xml").decode()
+    check("docx_replace: a picture inside the matched text stays", "<w:drawing>" in body and "前と後" in body, o)
+
+    o = run(rep, d / "spec.docx", "--replace", "旧版=新版", "--dry-run")
+    check("docx_replace: footnotes are searched", "1  '旧版' -> '新版'  [notes=1]" in o, o)
+
+    box = d / "box.docx"
+    bd = docx.Document()
+    bd.add_paragraph("本文の審査")
+    bd.save(box)
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    alt = ('<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+           '<mc:Choice Requires="wps"><w:txbxContent><w:p><w:r><w:t>審査は窓口</w:t></w:r></w:p></w:txbxContent></mc:Choice>'
+           '<mc:Fallback><w:txbxContent><w:p><w:r><w:t>審査は窓口</w:t></w:r></w:p></w:txbxContent></mc:Fallback></mc:AlternateContent>')
+    files = {n: zipfile.ZipFile(box).read(n) for n in zipfile.ZipFile(box).namelist()}
+    xml = files["word/document.xml"].decode()
+    files["word/document.xml"] = xml.replace("<w:t>本文の審査</w:t></w:r>", f"<w:t>本文の審査</w:t></w:r>{alt}".replace("<w:txbxContent>", f"<w:txbxContent {W}>"), 1).encode()
+    with zipfile.ZipFile(box, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+    o = run(rep, box, "--replace", "審査=確認", "--no-backup")
+    body = zipfile.ZipFile(box).read("word/document.xml").decode()
+    check("docx_replace: a text box is its own paragraph, and its older-format copy is edited but counted once",
+          "2  '審査' -> '確認'  [body=2]" in o and body.count("確認は窓口") == 2 and "審査" not in body, o)
+
+    tr = d / "tracked.docx"
+    o = run(rep, base, "--replace", "概要=要約", "--track", "--author", "検証者", "--out", tr)
+    o2 = run(ROOT / "office-read" / "scripts" / "office_review.py", tr)
+    check("docx_replace --track: each replacement is a deletion and an insertion by the given author",
+          "Tracked changes: 4" in o2 and "| delete | 検証者 |" in o2 and "| insert | 検証者 |" in o2, o + o2)
+    o = run(READ, tr, "--accept-changes")
+    check("docx_replace --track: accepting the changes gives the replaced text", "1. 要約" in o and "概要" not in o, o)
+    o = run(rep, d / "review.docx", "--replace", "変更前=変更後", "--dry-run")
+    check("docx_replace: a document that already has tracked changes is pointed out", "--track" in o, o)
+    if os.name == "nt" and subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "try{(New-Object -ComObject Word.Application).Quit();'y'}catch{'n'}"],
+            capture_output=True, text=True).stdout.strip() == "y":
+        ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $w=New-Object -ComObject Word.Application; $w.DisplayAlerts=0;"
+              "try { $x=$w.Documents.Open($env:DOC,$false,$true) } catch { 'OPEN FAILED'; $w.Quit(); exit };"
+              "\"revisions=$($x.Revisions.Count)\"; $x.Close($false); $w.Quit()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env={**os.environ, "DOC": str(tr)})
+        check("docx_replace --track: Word opens the file and lists the revisions", "revisions=4" in r.stdout, r.stdout + r.stderr)
+
+
 def pptx_layout(d: Path) -> None:
     """pptx_check finds what does not fit, overlaps or leaves the slide (estimated everywhere,
     measured where PowerPoint is installed); pptx_edit's slide and shape edits keep a deck that
@@ -861,6 +936,7 @@ def main() -> int:
         check("pptx replace notes", "スピーカーノート" in o2, o + o2)
         pptx_layout(d)
         xlsx_cells(d)
+        docx_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

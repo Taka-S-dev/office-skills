@@ -61,8 +61,9 @@ headers, footers, footnotes, and comments.** Use the `iter_paragraphs()` pattern
 
 **Tracked changes.** python-docx has no API for them. Text inside `<w:del>` is invisible to
 `paragraph.text`; text inside `<w:ins>` is included. If a user wants edits *as* tracked changes,
-you have to write `<w:ins>`/`<w:del>` XML by hand or ask them to turn on Track Changes and do
-it in Word. Say which it is instead of silently making untracked edits in a tracked document.
+use `docx_replace.py --track` (it writes `<w:del>`/`<w:ins>` with the author and time); for
+other edits, write that XML by hand or ask them to do it in Word with Track Changes on. Say
+which it is instead of silently making untracked edits in a tracked document.
 
 **Styles must exist in the document.** `add_paragraph(style="List Bullet")` raises `KeyError`
 if the template never used that style (common in Japanese templates: use "箇条書き" or check

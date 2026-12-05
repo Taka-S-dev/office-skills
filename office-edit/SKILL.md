@@ -57,7 +57,8 @@ rather than guessing.
 
    | Task | Command |
    |---|---|
-   | Replace text in Word (body, tables, header/footer, run-spanning) | `python <skill>/scripts/docx_replace.py file.docx --replace "旧=新" --dry-run` then without `--dry-run` |
+   | Replace text in Word (body, tables, text boxes, header/footer, footnotes, run-spanning) | `python <skill>/scripts/docx_replace.py file.docx --replace "旧=新" --dry-run` then without `--dry-run` |
+   | Same, as tracked changes the reader accepts or rejects in Word (変更履歴を残して) | `docx_replace.py file.docx --replace "旧=新" --track [--author 名前]` |
    | Replace text in PowerPoint (slides, tables, groups, notes) | `python <skill>/scripts/pptx_replace.py deck.pptx --replace "旧=新" [--slides 2,5-7]` |
    | PowerPoint: list slides and shapes (ids, placeholders, positions in cm) | `python <skill>/scripts/pptx_edit.py deck.pptx list [--slides 3]` |
    | PowerPoint: duplicate (pictures, charts, SmartArt included), delete, move slides | `pptx_edit.py deck.pptx duplicate 3 [--to 4]`, `delete 5,7`, `move 6 --to 2` |
@@ -91,7 +92,8 @@ rather than guessing.
    the source .docx/.pptx and run `topdf` again; if there is no source, say so.
 
    Always run the replace scripts with `--dry-run` first. A pattern with 0 hits means the text
-   is split differently than you think, lives in a text box, or does not exist; find out before
+   is spelled differently than you think (full-width digits, a space), lives in a chart,
+   SmartArt or a field, or does not exist; find out before
    writing.
 
 4. **For anything the scripts do not cover, write a short openpyxl / python-docx / python-pptx
@@ -136,4 +138,6 @@ rather than guessing.
 - Any 0-hit patterns and your best guess why.
 - Any feature the save may have dropped (macros, charts, pivot caches) and whether you checked.
 - If the document has tracked changes and they asked for edits: whether your edits are
-  tracked (they are not, unless you wrote the XML) and what they can do about it.
+  tracked. `docx_replace.py` says when a file already has tracked changes; for a contract, a
+  reviewed draft or anything someone else will check, use `--track` so every edit shows as a
+  change in Word. Edits you write with your own python-docx code are not tracked.
