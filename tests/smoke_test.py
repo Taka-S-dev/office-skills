@@ -265,6 +265,52 @@ def xlsx_rows(d: Path) -> None:
           and "tables=1" in o2, o + o2)
 
 
+def pptx_power_open(paths: list[Path]) -> str:
+    """'OK main=N interactive=M' or 'FAILED' per deck, from PowerPoint itself."""
+    ps = ("$pp=New-Object -ComObject PowerPoint.Application; foreach ($f in $env:DECKS.Split('|')) {"
+          "try { $p=$pp.Presentations.Open($f,-1,0,0); $s=$p.Slides.Item(1);"
+          " \"OK main=$($s.TimeLine.MainSequence.Count) interactive=$($s.TimeLine.InteractiveSequences.Count)\"; $p.Close() }"
+          " catch { 'FAILED' } }; $pp.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($pp);"
+          " [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", env={**os.environ, "DECKS": "|".join(map(str, paths))})
+    return r.stdout + r.stderr
+
+
+def pptx_animations(d: Path) -> None:
+    """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
+    animation names a missing shape), a click trigger with nothing left to play goes too, and a
+    swapped picture keeps its animation."""
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    src = d / "anim.pptx"
+    outs = []
+    for name, shapes in (("body", ["本文"]), ("answer", ["答え"]), ("button", ["ボタン"]),
+                         ("all", ["本文", "写真", "答え"])):
+        dk = deck_mod.Deck(src)
+        for sh in shapes:
+            dk.remove(1, sh)
+        outs.append(dk.save(d / f"anim_{name}.pptx", backup=False))
+    swapped = d / "anim_swap.pptx"
+    run(EDIT / "pptx_edit.py", src, "--out", swapped, "picture", "1", d / "blue.png", "--replace", "写真")
+    outs.append(swapped)
+    dangling = []
+    for p in outs:
+        xml = zipfile.ZipFile(p).read("ppt/slides/slide1.xml").decode()
+        ids = set(re.findall(r'<p:cNvPr id="(\d+)"', xml))
+        dangling += [f"{p.name}:{x}" for x in re.findall(r'spid="(\d+)"', xml) if x not in ids]
+    all_xml = zipfile.ZipFile(d / "anim_all.pptx").read("ppt/slides/slide1.xml").decode()
+    check("removing animated shapes leaves no animation naming a missing shape; an empty trigger and timing go",
+          not dangling and "<p:timing" not in all_xml
+          and "interactiveSeq" not in zipfile.ZipFile(d / "anim_answer.pptx").read("ppt/slides/slide1.xml").decode(),
+          str(dangling))
+    if have_powerpoint():
+        o = pptx_power_open([src] + outs)
+        check("PowerPoint opens every edited deck with the animations that should remain",
+              o.split() == ["OK", "main=2", "interactive=1", "OK", "main=1", "interactive=1", "OK", "main=2", "interactive=0",
+                            "OK", "main=2", "interactive=0", "OK", "main=0", "interactive=0", "OK", "main=2", "interactive=1"], o)
+
+
 def deck_api(d: Path) -> None:
     """deck.py: an outline becomes slides in the template's layouts (picture beside the text, a
     table, notes, a section), JSON steps edit freely (slides copied in from another deck with
@@ -1092,6 +1138,7 @@ def main() -> int:
         docx_edits(d)
         pptx_data(d)
         deck_api(d)
+        pptx_animations(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

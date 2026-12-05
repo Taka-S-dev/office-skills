@@ -203,7 +203,7 @@ class Deck:
                 ph, free = free[0], free[1:]
                 used.add(ph.placeholder_format.idx)
                 box = (ph.left, ph.top, ph.width, ph.height)
-                ph._element.getparent().remove(ph._element)
+                pe.remove_shape(slide, ph)
                 return box
             if text is not None and text_ph is not None:
                 l, t, w, h = text_ph.left, text_ph.top, text_ph.width, text_ph.height
@@ -223,7 +223,7 @@ class Deck:
             for p in list(slide.placeholders):
                 if p.placeholder_format.idx not in used and p.placeholder_format.type not in (P.TITLE, P.CENTER_TITLE) \
                         and not (p.has_text_frame and p.text_frame.text.strip()):
-                    p._element.getparent().remove(p._element)
+                    pe.remove_shape(slide, p)
         if notes:
             self.notes(n, notes)
         if at is not None:
@@ -427,8 +427,9 @@ class Deck:
 
     def remove(self, slide: int, shape) -> None:
         sh = self.shape(slide, shape)
-        sh._element.getparent().remove(sh._element)
-        print(f"[deck] slide {slide}: shape {sh.shape_id} {sh.name!r} removed")
+        gone = pe.remove_shape(self.slide(slide), sh)
+        print(f"[deck] slide {slide}: shape {sh.shape_id} {sh.name!r} removed"
+              + (f" with its {gone} animation(s)" if gone else ""))
 
     def fit(self, slide: int, shape, min_size: float = 10) -> None:
         """Lower the font size of a shape's text until it fits (estimated; pptx_edit.py fit

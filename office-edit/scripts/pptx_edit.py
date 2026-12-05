@@ -443,6 +443,98 @@ def cmd_table(prs, a) -> bool:
     return True
 
 
+# -- animations ------------------------------------------------------------------------------
+# An animation names its shape by id (<p:spTgt spid="3"/>). Removing the shape and leaving the
+# animation makes PowerPoint refuse the whole file, so every removal goes through these.
+
+_P = _NS["p"]
+_BUILD = ("bldP", "bldDgm", "bldOleChart", "bldGraphic")
+
+
+def shape_ids(el) -> set[str]:
+    """Ids of a shape and, for a group, of everything inside it."""
+    return {c.get("id") for c in el.iter() if c.tag.endswith("}cNvPr") and c.get("id")}
+
+
+def _effect_of(tgt):
+    """The node to remove for a target: the whole effect, or the whole triggered sequence when
+    the shape is what starts it."""
+    node = tgt
+    while node is not None:
+        if node.tag == f"{{{_P}}}cond":
+            seq = next((a for a in node.iterancestors() if a.tag == f"{{{_P}}}seq"), None)
+            if seq is not None and seq.find("p:cTn[@nodeType='interactiveSeq']", _NS) is not None:
+                return seq
+        if node.tag == f"{{{_P}}}par":
+            ctn = node.find("p:cTn", _NS)
+            if ctn is not None and ctn.get("presetClass"):
+                return node
+        node = node.getparent()
+    return None
+
+
+def drop_animation(sld, ids: set[str]) -> int:
+    """Remove the animations of these shapes; empty containers left behind go too."""
+    timing = sld.find("p:timing", _NS)
+    if timing is None or not ids:
+        return 0
+    gone = 0
+    for tgt in list(timing.iter(f"{{{_P}}}spTgt")):
+        if tgt.get("spid") not in ids:
+            continue
+        node = _effect_of(tgt)
+        if node is not None and node.getparent() is not None:
+            node.getparent().remove(node)
+            gone += 1
+    for tag in _BUILD:
+        for b in list(timing.iter(f"{{{_P}}}{tag}")):
+            if b.get("spid") in ids:
+                b.getparent().remove(b)
+    # prune the click groups that held only the removed effects
+    changed = True
+    while changed:
+        changed = False
+        for par in list(timing.iter(f"{{{_P}}}par")):
+            ctn = par.find("p:cTn", _NS)
+            kids = ctn.find("p:childTnLst", _NS) if ctn is not None else None
+            if ctn is not None and ctn.get("nodeType") not in ("tmRoot",) and kids is not None and not len(kids):
+                par.getparent().remove(par)
+                changed = True
+    # a click trigger left with no effect to play makes PowerPoint refuse the file
+    for seq in list(timing.iter(f"{{{_P}}}seq")):
+        ctn = seq.find("p:cTn", _NS)
+        if ctn is not None and ctn.get("nodeType") == "interactiveSeq" \
+                and not any(c.get("presetClass") for c in seq.iter(f"{{{_P}}}cTn")):
+            seq.getparent().remove(seq)
+    bld = timing.find("p:bldLst", _NS)
+    if bld is not None and not len(bld):
+        timing.remove(bld)
+    if next(timing.iter(f"{{{_P}}}spTgt"), None) is None:
+        sld.remove(timing)          # nothing animated any more
+    return gone
+
+
+def retarget_animation(sld, old: str, new: str) -> int:
+    """Point the animations of shape `old` at shape `new` (a picture swapped for another)."""
+    timing = sld.find("p:timing", _NS)
+    if timing is None:
+        return 0
+    n = 0
+    for el in timing.iter():
+        if el.get("spid") == old and (el.tag == f"{{{_P}}}spTgt" or el.tag.rsplit("}", 1)[-1] in _BUILD):
+            el.set("spid", new)
+            n += 1
+    return n
+
+
+def remove_shape(slide, shape) -> int:
+    """Remove a shape and its animations; returns how many animations went with it."""
+    el = shape._element
+    ids = shape_ids(el)
+    el.getparent().remove(el)
+    return drop_animation(slide._element, ids)
+
+
 # -- picture ---------------------------------------------------------------------------------
 
 def _fit(img: Path, l: int, t: int, w: int, h: int) -> tuple[int, int, int, int]:
@@ -489,7 +581,18 @@ def cmd_picture(prs, a) -> bool:
                 dst_nv.append(copy.deepcopy(child))
         old_blip = old._element.find(".//a:blip", _NS)
         old._element.addprevious(pic._element)          # keep its place in the stacking order
-        old._element.getparent().remove(old._element)
+        old_id = old._element.find(".//p:cNvPr", _NS).get("id")
+        new_id = pic._element.find(".//p:cNvPr", _NS).get("id")
+        if a.replace:
+            # the new picture is the old one to the reader: it keeps its animations
+            kept = retarget_animation(slide._element, old_id, new_id)
+            old._element.getparent().remove(old._element)
+            if kept:
+                print(f"[pptx_edit] its {kept} animation reference(s) now point at the new picture")
+        else:
+            gone = remove_shape(slide, old)
+            if gone:
+                print(f"[pptx_edit] the placeholder's {gone} animation(s) were removed with it")
         rid = old_blip.get("{%s}embed" % _NS["r"]) if old_blip is not None else None
         # the old picture's file leaves the deck unless another shape still shows it
         if rid and f'"{rid}"' not in slide.part.blob.decode("utf-8"):

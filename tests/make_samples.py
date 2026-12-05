@@ -533,6 +533,49 @@ s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(5.2), Inches(2), Inche
 s.placeholders[1].text = "既存の本文"
 lp.save(out / "layout.pptx")
 
+# anim.pptx: animations as PowerPoint writes them. A fade on the body and on the picture, and a
+# click trigger: pressing "ボタン" makes "答え" appear. Removing an animated shape and leaving
+# its animation makes PowerPoint refuse the file.
+from lxml import etree as _et
+ap = Presentation()
+s = ap.slides.add_slide(ap.slide_layouts[1]); s.shapes.title.text = "アニメ"
+s.placeholders[1].text = "本文の一行目"; s.placeholders[1].name = "本文"
+s.shapes.add_picture(str(out / "red.png"), Inches(6), Inches(4), Inches(2), Inches(1)).name = "写真"
+bt = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.5), Inches(6), Inches(1.2), Inches(0.5)); bt.name = "ボタン"; bt.text_frame.text = "押す"
+an = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(2), Inches(6), Inches(1.2), Inches(0.5)); an.name = "答え"; an.text_frame.text = "答え"
+_ids = {sh.name: sh.shape_id for sh in s.shapes}
+_cid = iter(range(3, 100))
+
+
+def _fade(spid, click=True):
+    a, b, c, d, e = (next(_cid) for _ in range(5))
+    tgt = f'<p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl>'
+    return (f'<p:par><p:cTn id="{a}" fill="hold"><p:stCondLst><p:cond delay="{"indefinite" if click else 0}"/></p:stCondLst><p:childTnLst>'
+            f'<p:par><p:cTn id="{b}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+            f'<p:par><p:cTn id="{c}" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect">'
+            f'<p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+            f'<p:set><p:cBhvr><p:cTn id="{d}" dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>{tgt}'
+            f'<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set>'
+            f'<p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="{e}" dur="500"/>{tgt}</p:cBhvr></p:animEffect>'
+            f'</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>')
+
+
+_btn = f'<p:tgtEl><p:spTgt spid="{_ids["ボタン"]}"/></p:tgtEl>'
+_timing = ('<p:timing xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tnLst><p:par>'
+           '<p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>'
+           '<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>'
+           + _fade(_ids["本文"]) + _fade(_ids["写真"]) +
+           '</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>'
+           '<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>'
+           f'<p:seq concurrent="1" nextAc="seek"><p:cTn id="{next(_cid)}" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq">'
+           f'<p:stCondLst><p:cond evt="onClick" delay="0">{_btn}</p:cond></p:stCondLst>'
+           '<p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>' + _fade(_ids["答え"], click=False) +
+           f'</p:childTnLst></p:cTn><p:nextCondLst><p:cond evt="onClick" delay="0">{_btn}</p:cond></p:nextCondLst></p:seq>'
+           '</p:childTnLst></p:cTn></p:par></p:tnLst>'
+           f'<p:bldLst><p:bldP spid="{_ids["本文"]}" grpId="0"/><p:bldP spid="{_ids["答え"]}" grpId="0" animBg="1"/></p:bldLst></p:timing>')
+s._element.append(_et.fromstring(_timing))
+ap.save(out / "anim.pptx")
+
 # --- eml (mail kept in a folder, with an attachment) ---
 from email.message import EmailMessage
 for n, (subj, date, body) in enumerate([
