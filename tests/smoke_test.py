@@ -873,6 +873,49 @@ def slide_ranges(d: Path) -> None:
     check("pdf_tool refuses a backwards page range", "runs backwards" in o and not (d / "ranges_x.pdf").exists(), o)
 
 
+def deck_relink(d: Path) -> None:
+    """New text takes the old text's look but not its link: a linked title rewritten as a new link
+    has only the new one, rewritten as plain text has none, a table cell likewise, and the old
+    link's relationship goes once nothing refers to it."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.util import Pt
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    p = Presentation()
+    s = p.slides.add_slide(p.slide_layouts[5])
+    s.shapes.title.text = "Old"
+    run_ = s.shapes.title.text_frame.paragraphs[0].runs[0]
+    run_.hyperlink.address = "https://old.example/"
+    run_.font.size = Pt(30)
+    tbl = s.shapes.add_table(2, 1, 0, 0, Pt(200), Pt(60)).table
+    tbl.cell(1, 0).text = "cell"
+    cell_run = tbl.cell(1, 0).text_frame.paragraphs[0].runs[0]
+    cell_run.hyperlink.address = "https://old-cell.example/"
+    src = d / "relink.pptx"
+    p.save(src)
+
+    def links(dk):
+        part = dk.slide(1).part
+        return sorted(part.rels[e.get(R)].target_ref for e in dk.slide(1)._element.iter(
+            "{http://schemas.openxmlformats.org/drawingml/2006/main}hlinkClick"))
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        dk.text(1, "title", "[New](https://new.example/)")
+    kept_size = dk.slide(1).shapes.title.text_frame.paragraphs[0].runs[0].font.size
+    check("deck text: a relinked title has only the new link and keeps the old size",
+          links(dk) == ["https://new.example/", "https://old-cell.example/"] and kept_size == Pt(30), str(links(dk)))
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        dk.text(1, "title", "Plain words")
+        dk.table(1, str(next(sh.shape_id for sh in dk.slide(1).shapes if sh.has_table)), [["head"], ["new cell"]])
+    hyper = [r for r in dk.slide(1).part.rels.values() if r.reltype.endswith("/hyperlink")]
+    check("deck text and table: plain text over linked text has no link, the old relationships go",
+          links(dk) == [] and not hyper, f"{links(dk)} {[r.target_ref for r in hyper]}")
+
+
 def deck_sections_alt(d: Path) -> None:
     """build makes a PowerPoint section at each "#" heading and takes a picture's alt text from
     ![...]; --consistency lists pictures whose alt text is missing or only a file name."""
@@ -1785,6 +1828,7 @@ def main() -> int:
         deck_comments(d)
         deck_sections_alt(d)
         slide_ranges(d)
+        deck_relink(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

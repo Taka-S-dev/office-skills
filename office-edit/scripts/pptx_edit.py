@@ -90,6 +90,31 @@ def slide_numbers(spec: str, count: int) -> list[int]:
     return out
 
 
+_LINKS = ("hlinkClick", "hlinkMouseOver")
+
+
+def style_only(rpr):
+    """A copy of a run's or paragraph end's properties without its links: new text takes the
+    old text's font, size and colour, but a link belongs to the old words, not the new ones."""
+    if rpr is None:
+        return None
+    out = copy.deepcopy(rpr)
+    for link in [c for c in out if c.tag.rsplit("}", 1)[-1] in _LINKS]:
+        out.remove(link)
+    return out
+
+
+def drop_unused_links(part) -> int:
+    """Remove the slide's web-link relationships that no text refers to any more."""
+    used = {v for el in part._element.iter() for k, v in el.attrib.items() if k == f"{{{_NS['r']}}}id"}
+    dropped = 0
+    for rid, rel in list(part.rels.items()):
+        if rel.is_external and rel.reltype.endswith("/hyperlink") and rid not in used:
+            part.drop_rel(rid)
+            dropped += 1
+    return dropped
+
+
 def find_shape(slide, sel: str):
     """A shape by id, exact name, "title" or "ph:N"; groups are searched too."""
     from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -341,10 +366,14 @@ def cmd_text(prs, a) -> bool:
         tmpl = by_level.get(level, first)
         p = copy.deepcopy(tmpl) if tmpl is not None else txbody.makeelement(f"{{{_A}}}p", {})
         runs = p.findall("a:r", _NS)
-        rpr = copy.deepcopy(runs[0].find("a:rPr", _NS)) if runs and runs[0].find("a:rPr", _NS) is not None else None
+        rpr = style_only(runs[0].find("a:rPr", _NS)) if runs else None
         for child in list(p):
             if child.tag != f"{{{_A}}}pPr" and child.tag != f"{{{_A}}}endParaRPr":
                 p.remove(child)
+        end_pr = p.find("a:endParaRPr", _NS)
+        if end_pr is not None:
+            end_pr.addprevious(style_only(end_pr))
+            p.remove(end_pr)
         numbered = False
         if getattr(a, "markup", False):
             m = re.match(r"(\d+)[.)]\s+(.*)$", text)
@@ -403,6 +432,7 @@ def cmd_text(prs, a) -> bool:
             else:
                 ppr.attrib.pop("lvl", None)
         txbody.append(p)
+    drop_unused_links(prs.slides[n - 1].part)          # the old text's link target, if nothing else uses it
     print(f"[pptx_edit] slide {n}, shape {sh.shape_id} {sh.name!r}: {len(_lines(a))} paragraph(s) written")
     return True
 
@@ -507,7 +537,7 @@ def _set_cell_text(tc, text: str) -> None:
         if line:
             r = p.makeelement(f"{{{_A}}}r", {})
             if rpr is not None:
-                nr = copy.deepcopy(rpr)
+                nr = style_only(rpr)
                 nr.tag = f"{{{_A}}}rPr"
                 r.append(nr)
             t = r.makeelement(f"{{{_A}}}t", {})
@@ -560,6 +590,7 @@ def cmd_table(prs, a) -> bool:
                 continue
             _set_cell_text(tc, values[j] if j < len(values) else "")
     sh.height = sum(int(tr.get("h", "0")) for tr in tbl.findall("a:tr", _NS)) or sh.height
+    drop_unused_links(prs.slides[n - 1].part)
     print(f"[pptx_edit] slide {n}, table {sh.shape_id} {sh.name!r}: {before} -> {len(trs)} row(s), "
           f"{len(rows)} written" + (" below the kept header" if a.keep_header else ""))
     if len(trs) > before:
