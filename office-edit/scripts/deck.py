@@ -497,6 +497,46 @@ class Deck:
         self.style(slide, str(tb.shape_id), size=size, bold=bold, color=color)
         return tb.shape_id
 
+    def sections(self, plan=None) -> list[tuple[str, int]]:
+        """The deck's sections as [(name, first slide)]; with plan, replace them: a list of
+        (name, first slide) in slide order, the first starting at slide 1."""
+        import uuid
+        P, P14 = _NS["p"], "http://schemas.microsoft.com/office/powerpoint/2010/main"
+        URI = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"
+        pres = self.prs.part._element
+        ids = [el.get("id") for el in self.prs.slides._sldIdLst]
+        ext_lst = pres.find("p:extLst", _NS)
+        ext = next((e for e in (ext_lst if ext_lst is not None else []) if e.get("uri") == URI), None)
+        if plan is None:
+            out = []
+            if ext is not None:
+                for sec in ext.iter(f"{{{P14}}}section"):
+                    first = next((ids.index(x.get("id")) + 1 for x in sec.iter(f"{{{P14}}}sldId") if x.get("id") in ids), None)
+                    out.append((sec.get("name"), first))
+            return out
+        plan = sorted(((str(nm), int(first)) for nm, first in plan), key=lambda x: x[1])
+        if not plan or plan[0][1] != 1:
+            raise EditError("the first section must start at slide 1")
+        if ext is not None:
+            ext_lst.remove(ext)
+        if ext_lst is None:
+            ext_lst = pres.makeelement(f"{{{P}}}extLst", {})
+            pres.append(ext_lst)
+        ext = ext_lst.makeelement(f"{{{P}}}ext", {"uri": URI})
+        lst = ext.makeelement(f"{{{P14}}}sectionLst", nsmap={"p14": P14})
+        for k, (name, first) in enumerate(plan):
+            last = plan[k + 1][1] - 1 if k + 1 < len(plan) else len(ids)
+            sec = lst.makeelement(f"{{{P14}}}section", {"name": name, "id": "{" + str(uuid.uuid4()).upper() + "}"})
+            sids = sec.makeelement(f"{{{P14}}}sldIdLst", {})
+            for sid in ids[first - 1:last]:
+                sids.append(sids.makeelement(f"{{{P14}}}sldId", {"id": sid}))
+            sec.append(sids)
+            lst.append(sec)
+        ext.append(lst)
+        ext_lst.insert(0, ext)
+        print("[deck] sections: " + ", ".join(f"{nm} (from slide {f})" for nm, f in plan))
+        return plan
+
     def notes(self, slide: int, text) -> None:
         self.slide(slide).notes_slide.notes_text_frame.text = _text(text)
 
@@ -1181,9 +1221,11 @@ def parse_outline(md: str, base: Path) -> list[dict]:
 
 def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, fit: bool = True) -> Deck:
     d = Deck(template, clear=not keep_slides)
+    plan = []
     for i, s in enumerate(parse_outline(outline.read_text(encoding="utf-8"), outline.parent)):
         body = "\n".join(s["body"]) or None
         if s["level"] == 1:
+            plan.append((s["title"], len(d.prs.slides) + 1))
             layout = s["layout"] or ("title_slide" if i == 0 else "section")
             d.add_slide(title=s["title"], subtitle=body, layout=layout, notes="\n".join(s["notes"]) or None)
         else:
@@ -1191,6 +1233,8 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
             d.add_slide(title=s["title"], body=body, picture=s["picture"], table=None if chart else (s["table"] or None),
                         chart=chart, chart_type=s["chart"] or "column",
                         layout=s["layout"] or "auto", notes="\n".join(s["notes"]) or None)
+    if len(plan) > 1 and plan[0][1] == 1:
+        d.sections(plan)   # each "#" heading starts a section in PowerPoint's slide list
     if fit:
         d.fit_all()        # text longer than its placeholder: smaller type, never below 12 pt
     d.save(out)
@@ -1200,7 +1244,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 # -- CLI -------------------------------------------------------------------------------------
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "text", "picture", "table", "add_table", "add_chart",
-       "chart", "add_text", "notes", "comment", "place", "restore", "style", "remove", "fit", "fit_all")
+       "chart", "add_text", "notes", "comment", "sections", "place", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:

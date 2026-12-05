@@ -678,6 +678,26 @@ def deck_comments(d: Path) -> None:
               and re.search(r"2 検証者 14[12]", r.stdout) and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
 
 
+def deck_sections(d: Path) -> None:
+    """build makes a PowerPoint section at each "#" heading; sections() reads them back."""
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import io, contextlib
+    (d / "sections.md").write_text("# 計画\n副題\n\n## 背景\n- 要点\n\n# 第2部\n\n## 施策\n- 案\n", encoding="utf-8")
+    out = d / "sections.pptx"
+    with contextlib.redirect_stdout(io.StringIO()):
+        deck_mod.build(d / "sample.pptx", d / "sections.md", out)
+        secs = deck_mod.Deck(out).sections()
+    check("deck build: a PowerPoint section at each # heading", secs == [("計画", 1), ("第2部", 3)], str(secs))
+    if have_powerpoint():
+        ps = ("$pp=New-Object -ComObject PowerPoint.Application; try { $p=$pp.Presentations.Open($env:DECK,-1,0,0);"
+              " $sp=$p.SectionProperties; \"sections=$($sp.Count) second=$($sp.FirstSlide(2))\"; $p.Close() } catch { 'OPEN FAILED' };"
+              " $pp.Quit(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($pp); [GC]::Collect(); [GC]::WaitForPendingFinalizers()")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env={**os.environ, "DECK": str(out)})
+        check("PowerPoint shows the sections deck wrote", "sections=2 second=3" in r.stdout, r.stdout + r.stderr)
+
+
 def pptx_animations(d: Path) -> None:
     """Removing an animated shape takes its animations along (PowerPoint refuses a file whose
     animation names a missing shape), a click trigger with nothing left to play goes too, and a
@@ -1558,6 +1578,7 @@ def main() -> int:
         pptx_font_learning(d)
         pptx_consistency(d)
         deck_comments(d)
+        deck_sections(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)
         o = run(EDIT / "xlsx_set.py", xlsx, "--set", "売上!A7=追加", "--set", "売上!B7=42", "--no-backup")

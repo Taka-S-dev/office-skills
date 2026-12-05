@@ -193,6 +193,7 @@ Pick the way in that fits:
 | `text(n, shape, text)`, `notes(n, text)` | text in the template's formatting; speaker notes |
 | `comment(n, text, shape=None, at=None, author=None)` | a review comment (レビューコメント) PowerPoint lists in its Comments pane, on a shape or at a point; author defaults to this PC's Office user |
 | `picture(n, path, into=shape / box=[l,t,w,h] / replace=shape)` | proportions kept |
+| `sections([(name, first slide), ...])` | PowerPoint's sections in the slide list (an outline makes one at each `#` heading); `sections()` reads them |
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
