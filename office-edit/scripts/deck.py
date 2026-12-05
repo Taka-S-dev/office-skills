@@ -123,6 +123,7 @@ class Deck:
             if lst is not None:                 # the template's sections were for its own slides
                 ext = lst.getparent()
                 ext.getparent().remove(ext)
+        self._integrity = pe.integrity(self.prs)   # problems the deck already has are not ours to refuse
 
     # -- looking -----------------------------------------------------------------------------
 
@@ -315,7 +316,7 @@ class Deck:
                     pe._set_rel(part, rId, rel.reltype, rel.target_ref, True)
                 elif rel.reltype.endswith(_SKIP_REL):
                     if rel.reltype.endswith("/slide"):   # a link to a slide of the other deck
-                        for link in part._element.iter("{%s}hlinkClick" % _NS["a"]):
+                        for link in list(part._element.iter(*(f"{{{_NS['a']}}}{t}" for t in pe._LINKS))):
                             if link.get("{%s}id" % _NS["r"]) == rId:
                                 link.getparent().remove(link)
                                 dropped += 1
@@ -880,14 +881,17 @@ class Deck:
 
     def save(self, out=None, backup: bool = True) -> Path:
         target = Path(out) if out else self.path
+        if sync_sections(self.prs):
+            print("[deck] sections updated to follow the slides")
+        renumber_slides(self.prs)                # no two slide files of one name in the saved deck
+        broken = pe.new_problems(self.prs, self._integrity)
+        if broken:
+            raise EditError("not written: the edits would leave the deck broken inside: " + "; ".join(broken))
         if target.resolve() == self.path.resolve() and backup:
             bak = self.path.with_suffix(self.path.suffix + ".bak")
             if not bak.exists():
                 shutil.copyfile(self.path, bak)
                 print(f"[deck] backup: {bak}")
-        if sync_sections(self.prs):
-            print("[deck] sections updated to follow the slides")
-        renumber_slides(self.prs)                # no two slide files of one name in the saved deck
         try:
             self.prs.save(target)
         except PermissionError:

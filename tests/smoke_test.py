@@ -987,16 +987,21 @@ def pptx_structure(path: Path) -> list[str]:
     the scripts under test: every slide id unique and every slide reference resolving, every r:id
     in a slide and its notes pointing at a relationship that exists, shape ids unique per slide,
     each notes page pointing back at its own slide, sections naming each slide exactly once, no
-    web link nothing uses, and no part name twice in the zip."""
+    web link nothing uses, no part name twice in the zip, no slide file in the zip that the deck
+    does not list, and no connector or animation naming a shape the slide does not have."""
     import collections
     from pptx import Presentation
     R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
     P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
     out = []
     names = zipfile.ZipFile(path).namelist()
     out += [f"part {n} twice in the zip" for n, c in collections.Counter(names).items() if c > 1]
     prs = Presentation(path)
+    files = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+    if len(set(files)) != len(prs.slides):
+        out.append(f"{len(set(files))} slide files in the zip for {len(prs.slides)} slides")
     ids = [el.get("id") for el in prs.slides._sldIdLst]
     if len(ids) != len(set(ids)):
         out.append(f"slide ids repeat: {ids}")
@@ -1022,6 +1027,10 @@ def pptx_structure(path: Path) -> list[str]:
         shape_ids = [c.get("id") for c in s._element.iter(P + "cNvPr")]
         if len(shape_ids) != len(set(shape_ids)):
             out.append(f"slide {n}: shape ids repeat")
+        named = [e.get("id") for e in s._element.iter(A + "stCxn", A + "endCxn")]
+        named += [e.get("spid") for e in s._element.iter() if e.get("spid") is not None]
+        if set(named) - set(shape_ids):
+            out.append(f"slide {n}: a connector or animation names shape(s) {sorted(set(named) - set(shape_ids))}")
     listed = [x.get("id") for x in prs.part._element.iter(P14 + "sldId")]
     if list(prs.part._element.iter(P14 + "sectionLst")) and sorted(listed) != sorted(ids):
         out.append(f"sections list {sorted(listed)} but the slides are {sorted(ids)}")
@@ -1058,7 +1067,7 @@ def deck_combined_edits(d: Path) -> None:
     def step(dk, rnd):
         count = len(dk.prs.slides)
         op = rnd.choice(["delete", "duplicate", "move", "add", "insert", "text", "link", "table", "paste",
-                         "sections", "notes"])
+                         "sections", "notes", "slidelink", "connector"])
         n = rnd.randint(1, count)
         if op == "delete" and count > 2:
             dk.delete(str(n))
@@ -1084,6 +1093,18 @@ def deck_combined_edits(d: Path) -> None:
             dk.sections([("First", 1), ("Rest", rnd.randint(2, count))])
         elif op == "notes":
             dk.notes(n, "new note")
+        elif op == "slidelink":             # a link to another slide, which a later delete may remove
+            dk.add_text(n, "see there", [1, 1, 4, 1])
+            box = dk.slide(n).shapes[-1]
+            box.click_action.target_slide = dk.slide(rnd.randint(1, count))
+        elif op == "connector":             # two boxes joined, then one removed
+            from pptx.enum.shapes import MSO_CONNECTOR
+            a, b = dk.add_text(n, "A", [1, 10, 2, 1]), dk.add_text(n, "B", [6, 10, 2, 1])
+            line = dk.slide(n).shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 1, 1)
+            line.begin_connect(dk.shape(n, a), 3)
+            line.end_connect(dk.shape(n, b), 1)
+            dk.remove(n, rnd.choice([a, b]))
+            dk.add_text(n, "new", [1, 12, 2, 1])
         return op
 
     with contextlib.redirect_stdout(io.StringIO()):      # the plain case behind the first finding
@@ -1115,6 +1136,89 @@ def deck_combined_edits(d: Path) -> None:
     if have_powerpoint():
         o = pptx_power_open([d / "combo_0.pptx", d / "combo_7.pptx", d / "combo_19.pptx"])
         check("PowerPoint opens decks made by random edit sequences", o.count("OK") == 3, o)
+
+
+def deck_references(d: Path) -> None:
+    """What points at a slide or a shape follows it when it goes: a link to a deleted slide is
+    removed (left, the slide stayed in the file and a slide added later took its file name), a
+    connector lets go of a removed shape (left, a new shape given that id took the line), a hover
+    link to another deck's slide goes like a click link; and a save that would leave the deck
+    broken inside is refused, writing nothing."""
+    import io, contextlib
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_CONNECTOR
+    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    from pptx_edit import EditError
+    p = Presentation()
+    for t in ("Alpha", "Beta", "Gamma"):
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = t
+    src = d / "refs.pptx"
+    p.save(src)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        dk = deck_mod.Deck(src)
+        dk.slide(1).shapes.title.click_action.target_slide = dk.slide(3)
+        dk.delete("3")
+        dk.add_slide(title="New", body="new")
+        dk.save(d / "refs_del.pptx", backup=False)
+    got = Presentation(d / "refs_del.pptx")
+    check("deck delete: a link to the deleted slide goes, its text stays; a slide added after has a file of its own",
+          [s.shapes.title.text for s in got.slides] == ["Alpha", "Beta", "New"]
+          and got.slides[0].shapes.title.click_action.target_slide is None
+          and not pptx_structure(d / "refs_del.pptx") and "1 link(s) to it removed" in buf.getvalue(),
+          str(pptx_structure(d / "refs_del.pptx")) + buf.getvalue())
+    lp = Presentation(src)
+    lp.slides[0].shapes.title.click_action.target_slide = lp.slides[1]
+    lp.save(d / "refs_linked.pptx")
+    o = run(EDIT / "pptx_edit.py", d / "refs_linked.pptx", "--out", d / "refs_cli.pptx", "delete", "2")
+    check("pptx_edit delete of a slide another links to leaves no deleted slide in the file",
+          not pptx_structure(d / "refs_cli.pptx") and "link(s) to it removed" in o, o)
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        a = dk.add_text(1, "A", [2, 10, 2, 1])
+        line = dk.slide(1).shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 1, 1)
+        line.begin_connect(dk.shape(1, a), 3)
+        c = dk.add_text(1, "C", [12, 10, 2, 1])          # the highest id: the next new shape gets it
+        line.end_connect(dk.shape(1, c), 1)
+        dk.remove(1, c)
+        new = dk.add_text(1, "Unrelated", [12, 14, 2, 1])
+        dk.save(d / "refs_cxn.pptx", backup=False)
+    ends = [e.get("id") for e in line._element.iter("{%s}stCxn" % deck_mod._NS["a"], "{%s}endCxn" % deck_mod._NS["a"])]
+    check("deck remove: the connector lets go of the removed shape, and a new shape with its id does not get it",
+          ends == [str(a)] and new == c and not pptx_structure(d / "refs_cxn.pptx"), f"{ends} new={new} c={c}")
+
+    hp = Presentation(src)
+    rid = hp.slides[0].part.relate_to(hp.slides[1].part, RT.SLIDE)
+    rpr = hp.slides[0].shapes.title.text_frame.paragraphs[0].runs[0]._r.get_or_add_rPr()
+    hover = OxmlElement("a:hlinkMouseOver")
+    hover.set("{%s}id" % deck_mod._NS["r"], rid)
+    hover.set("action", "ppaction://hlinksldjump")
+    rpr.append(hover)
+    hp.save(d / "refs_hover.pptx")
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        dk.insert_from(d / "refs_hover.pptx", slides="1")
+        dk.save(d / "refs_hover_out.pptx", backup=False)
+    check("deck insert_from: a hover link to the other deck's slide goes like a click link",
+          not pptx_structure(d / "refs_hover_out.pptx"), str(pptx_structure(d / "refs_hover_out.pptx")))
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck(src)
+        end = OxmlElement("a:stCxn")
+        end.set("id", "999")
+        end.set("idx", "0")
+        dk.slide(1).shapes._spTree.append(end)       # broken by hand, as a script of one's own might
+        try:
+            dk.save(d / "refs_broken.pptx", backup=False)
+            msg = ""
+        except EditError as e:
+            msg = str(e)
+    check("deck save refuses a deck broken inside by the edits and writes nothing",
+          "not written" in msg and "shape 999" in msg and not (d / "refs_broken.pptx").exists(), msg)
 
 
 def deck_compare_deleted(d: Path) -> None:
@@ -2067,6 +2171,7 @@ def main() -> int:
         deck_relink(d)
         deck_sections_follow(d)
         deck_compare_deleted(d)
+        deck_references(d)
         deck_combined_edits(d)
         before = d / "before.xlsx"
         shutil.copyfile(xlsx, before)

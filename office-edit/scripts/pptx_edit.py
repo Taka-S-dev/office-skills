@@ -335,20 +335,124 @@ def renumber_slides(prs) -> None:
     prs.part.rename_slide_parts([el.get("{%s}id" % _NS["r"]) for el in prs.slides._sldIdLst])
 
 
+def _where(prs, part) -> str:
+    """'slide 3' or 'notes of slide 3' for a part of the deck."""
+    for k, s in enumerate(prs.slides, start=1):
+        if s.part is part:
+            return f"slide {k}"
+        if s.has_notes_slide and s.notes_slide.part is part:
+            return f"notes of slide {k}"
+    return str(part.partname)
+
+
+def _unlink_slide(prs, gone) -> list[str]:
+    """Remove what still points at a slide being deleted: links to it on other slides (their
+    text stays) and its place in custom shows. A slide another part still points at stays in
+    the file, and a slide added later can then take its file name. Raises, changing nothing,
+    when something other than a link points at it."""
+    rid_attr = "{%s}id" % _NS["r"]
+    own = {gone.part} | {r.target_part for r in gone.part.rels.values()
+                         if not r.is_external and r.reltype.endswith("/notesSlide")}
+    found = []
+    for src in prs.part.package.iter_parts():
+        if src in own or src is prs.part:
+            continue
+        for rid, rel in src.rels.items():
+            if rel.is_external or rel.target_part is not gone.part:
+                continue
+            refs = [el for el in src._element.iter() if el.get(rid_attr) == rid] \
+                if hasattr(src, "_element") else []
+            other = [el.tag.rsplit("}", 1)[-1] for el in refs if el.tag.rsplit("}", 1)[-1] not in _LINKS]
+            if other:
+                raise EditError(f"{_where(prs, src)} refers to the slide by {', '.join(sorted(set(other)))}; "
+                                "remove that in PowerPoint first")
+            found.append((src, rid, refs))
+    notes = []
+    for src, rid, refs in found:
+        for el in refs:
+            el.getparent().remove(el)
+        src.rels.pop(rid)
+        notes.append(f"{_where(prs, src)}: {len(refs)} link(s) to it removed, their text kept")
+    # custom shows list the slide through the same relationship as the slide list
+    pres_rids = [rid for rid, rel in prs.part.rels.items() if not rel.is_external and rel.target_part is gone.part]
+    for show in list(prs.part._element.iter(f"{{{_NS['p']}}}custShow")):
+        dropped = [s for s in show.iter(f"{{{_NS['p']}}}sld") if s.get(rid_attr) in pres_rids]
+        for s in dropped:
+            s.getparent().remove(s)
+        if dropped:
+            notes.append(f"custom show {show.get('name')!r}: the slide taken out of it")
+    return notes
+
+
 def cmd_delete(prs, a) -> bool:
     nums = sorted(set(slide_numbers(a.slides, len(prs.slides))), reverse=True)
     if len(nums) >= len(prs.slides):
         raise EditError("that would delete every slide")
     lst = prs.slides._sldIdLst
     rid = "{%s}id" % _NS["r"]
+    slides = list(prs.slides)
+    for n in nums:
+        for line in _unlink_slide(prs, slides[n - 1]):
+            print(f"[pptx_edit] deleting slide {n}: {line}")
     for n in nums:
         el = list(lst)[n - 1]
         lst.remove(el)
-        # dropping the relationship drops the slide part (and its notes) from the saved file
+        # with nothing else pointing at it, dropping this relationship drops the slide part (and
+        # its notes) from the saved file
         prs.part.drop_rel(el.get(rid))
     renumber_slides(prs)
     print(f"[pptx_edit] deleted slide(s) {', '.join(map(str, sorted(nums)))}")
     return True
+
+
+def integrity(prs) -> dict[tuple, str]:
+    """What makes PowerPoint repair or refuse a deck, read from the deck in memory: a part name
+    used twice, a deleted slide still in the file, a reference (r:id) with no relationship, a
+    shape id used twice on a slide, a connector or an animation naming a shape the slide does
+    not have. Keys stay the same when slides move, so problems a deck already had when it was
+    opened can be told from new ones."""
+    import collections
+    rid_attr = "{%s}" % _NS["r"]
+    out: dict[tuple, str] = {}
+    parts = list(prs.part.package.iter_parts())
+    for name, c in collections.Counter(str(p.partname) for p in parts).items():
+        if c > 1:
+            out[("name", name)] = f"the file would hold {name} {c} times"
+    listed = {s.part for s in prs.slides}
+    for p in parts:
+        if p.content_type.endswith(".slide+xml") and p not in listed:
+            out[("orphan", str(p.partname))] = f"a slide that is not in the deck stays in the file ({p.partname})"
+    for k, s in enumerate(prs.slides, start=1):
+        sid = s.slide_id
+        todo = [(f"slide {k}", s.part)]
+        if s.has_notes_slide:
+            todo.append((f"notes of slide {k}", s.notes_slide.part))
+        for label, part in todo:
+            for el in part._element.iter():
+                for attr, v in el.attrib.items():
+                    if attr.startswith(rid_attr) and v not in part.rels:
+                        out[("rid", sid, label[:5], v)] = (f"{label}: {el.tag.rsplit('}', 1)[-1]} refers to {v}, "
+                                                           "which is not there")
+        ids = [c.get("id") for c in s._element.iter(f"{{{_NS['p']}}}cNvPr")]
+        for v, c in collections.Counter(ids).items():
+            if c > 1:
+                out[("id", sid, v)] = f"slide {k}: shape id {v} used {c} times"
+        have = set(ids)
+        for el in s._element.iter(f"{{{_A}}}stCxn", f"{{{_A}}}endCxn"):
+            if el.get("id") not in have:
+                out[("cxn", sid, el.get("id"))] = f"slide {k}: a connector is attached to shape {el.get('id')}, which is not there"
+        timing = s._element.find("p:timing", _NS)
+        if timing is not None:
+            for el in timing.iter():
+                if el.get("spid") is not None and el.get("spid") not in have:
+                    out[("anim", sid, el.get("spid"))] = (f"slide {k}: an animation names shape {el.get('spid')}, "
+                                                         "which is not there")
+    return out
+
+
+def new_problems(prs, before: dict) -> list[str]:
+    """Problems integrity() finds now that were not there when the deck was opened."""
+    return [msg for key, msg in integrity(prs).items() if key not in before]
 
 
 # -- text ------------------------------------------------------------------------------------
@@ -743,11 +847,35 @@ def retarget_animation(sld, old: str, new: str) -> int:
     return n
 
 
+def retarget_connectors(sld, old: str, new: str) -> int:
+    """Attach the connector ends on shape `old` to shape `new` instead."""
+    ends = [e for e in sld.iter(f"{{{_A}}}stCxn", f"{{{_A}}}endCxn") if e.get("id") == old]
+    for e in ends:
+        e.set("id", new)
+    return len(ends)
+
+
+def detach_connectors(sld, ids: set[str]) -> int:
+    """Let go of the connector ends attached to these shapes: the line stays where it is drawn.
+    Left attached, an end names a shape that is gone, and the next shape given that id (a new
+    shape takes the highest id plus one) would pull the line over to itself."""
+    n = 0
+    for end in list(sld.iter(f"{{{_A}}}stCxn", f"{{{_A}}}endCxn")):
+        if end.get("id") in ids:
+            end.getparent().remove(end)
+            n += 1
+    return n
+
+
 def remove_shape(slide, shape) -> int:
-    """Remove a shape and its animations; returns how many animations went with it."""
+    """Remove a shape, its animations and the connector ends attached to it; returns how many
+    animations went with it."""
     el = shape._element
     ids = shape_ids(el)
     el.getparent().remove(el)
+    loose = detach_connectors(slide._element, ids)
+    if loose:
+        print(f"[pptx_edit] {loose} connector end(s) attached to it now stay where they are drawn")
     return drop_animation(slide._element, ids)
 
 
@@ -802,6 +930,7 @@ def cmd_picture(prs, a) -> bool:
         if a.replace:
             # the new picture is the old one to the reader: it keeps its animations
             kept = retarget_animation(slide._element, old_id, new_id)
+            retarget_connectors(slide._element, old_id, new_id)
             old._element.getparent().remove(old._element)
             if kept:
                 print(f"[pptx_edit] its {kept} animation reference(s) now point at the new picture")
@@ -949,6 +1078,7 @@ def main(argv=None) -> int:
         sys.exit(f"[pptx_edit] file not found: {a.file}")
     from pptx import Presentation
     prs = Presentation(a.file)
+    before = integrity(prs)
     target = a.out or a.file
     try:
         if a.cmd == "fit":
@@ -973,10 +1103,13 @@ def main(argv=None) -> int:
         sys.exit(f"[pptx_edit] {e}")
     if not changed:
         return 0
-    _backup(a, target)
     if sync_sections(prs):
         print("[pptx_edit] sections updated to follow the slides")
     renumber_slides(prs)
+    broken = new_problems(prs, before)
+    if broken:
+        sys.exit("[pptx_edit] not written: the edit would leave the deck broken inside: " + "; ".join(broken))
+    _backup(a, target)
     prs.save(target)
     print(f"[pptx_edit] wrote {target}; check it with pptx_check.py")
     return 0

@@ -210,6 +210,12 @@ Colours are `"RRGGBB"` or a theme colour: `accent1` to `accent6`, `dark1`, `ligh
 
 Shapes are named by id, exact name, `"title"` or `"ph:N"` (`shapes(n)` or `pptx_edit.py list`).
 
+**Saving refuses a broken deck.** `save` (and every pptx_edit command) writes nothing when the
+edits left the deck broken inside: a link, connector or animation naming a slide or shape that is
+gone, a part twice in the file. Deleting a slide removes the links to it (their text stays), and
+removing a shape lets go of the connectors attached to it, so this only fires for your own XML
+edits: fix what it names.
+
 **Look at what you made.** After every build or round of edits run the check with `--render`
 (or `d.check(render=...)`), fix each problem it lists, and look at the pictures of the slides
 you touched before saying the deck is done: the check finds text that spills out and shapes on
