@@ -36,6 +36,11 @@ Three ways in, all doing the same operations:
        > 話すこと                        -> speaker notes
        <!-- layout: セクション見出し -->   -> this layout instead of the one chosen
 
+Helpers for working in a loop: `inspect deck.pptx` maps every slide (shapes, font sizes, problems,
+the largest empty area, the theme's colours and fonts); `render deck.pptx --out png/` writes one
+numbered sheet of all slides to look at in a single picture, and with `--before old.pptx` a
+before/after picture per slide. Put new things at box="free" and colour them "accent1".."accent6".
+
 `layouts deck.pptx` lists the template's layouts and what each is used for. Shapes are picked
 by id, exact name, "title" or "ph:N"; positions and sizes are in cm. Every build, apply and save
 should be followed by check(): python-pptx never lays text out, so only the check shows text that
@@ -306,6 +311,8 @@ class Deck:
     def picture(self, slide: int, image, into=None, box=None, replace=None) -> None:
         """Place a picture inside a shape's box (an empty placeholder makes room), inside a box
         [left, top, width, height] in cm, or in place of a picture; proportions kept."""
+        if box == "free":
+            box = self.free_area(slide)
         pe.cmd_picture(self.prs, SimpleNamespace(slide=slide, image=str(image), into=None if into is None else str(into),
                                                  box=",".join(map(str, box)) if box else None,
                                                  replace=None if replace is None else str(replace)))
@@ -327,6 +334,8 @@ class Deck:
         rows = [[str(c) for c in r] for r in rows]
         if not rows:
             raise EditError("no rows")
+        if box == "free":
+            box = self.free_area(slide)
         ncols = max(len(r) for r in rows)
         l, t, w, h = (_cm(v) for v in box) if box else (_cm(1.5), _cm(4), self.prs.slide_width - _cm(3), self.prs.slide_height - _cm(5.5))
         size = size or (14 if len(rows) <= 8 else 12 if len(rows) <= 12 else 10)
@@ -356,6 +365,8 @@ class Deck:
     def add_text(self, slide: int, text, box, size=None, bold=None, color=None, align=None) -> int:
         """A text box at box [left, top, width, height] in cm; returns its shape id."""
         from pptx.enum.text import PP_ALIGN
+        if box == "free":
+            box = self.free_area(slide)
         tb = self.slide(slide).shapes.add_textbox(*(_cm(v) for v in box))
         tf = tb.text_frame
         tf.word_wrap = True
@@ -388,9 +399,9 @@ class Deck:
               f"{sh.left / EMU_CM:.1f},{sh.top / EMU_CM:.1f} cm, {sh.width / EMU_CM:.1f} x {sh.height / EMU_CM:.1f} cm")
 
     def style(self, slide: int, shape, size=None, bold=None, color=None, font=None) -> None:
-        """Font size (pt), bold, colour ("RRGGBB") and typeface (Latin and Japanese) of every run
-        in a shape, table cells included."""
-        from pptx.dml.color import RGBColor
+        """Font size (pt), bold, colour and typeface (Latin and Japanese) of every run in a shape,
+        table cells included. colour: "RRGGBB", or a colour of the template's theme ("accent1" to
+        "accent6", "dark1", "light1", "dark2", "light2"; see theme()), which keeps the deck's look."""
         from pptx.util import Pt
         sh = shape if not isinstance(shape, (str, int)) else self.shape(slide, shape)
         frames = [sh.text_frame] if sh.has_text_frame else []
@@ -404,7 +415,7 @@ class Deck:
                     if bold is not None:
                         r.font.bold = bool(bold)
                     if color:
-                        r.font.color.rgb = RGBColor.from_string(str(color).lstrip("#").upper())
+                        _set_color(r.font.color, color)
                     if font:
                         r.font.name = font
                         rpr = r._r.get_or_add_rPr()
@@ -440,7 +451,154 @@ class Deck:
         print(f"[deck] wrote {target} ({len(self.prs.slides)} slides)")
         return target
 
-    def check(self, slides=None, render=None, engine: str = "auto"):
+    def free_area(self, slide: int, margin: float = 0.8) -> list[float]:
+        """The largest empty rectangle on the slide, [left, top, width, height] in cm, inside the
+        margins and below the title: where a new picture, table or note can go without covering
+        anything. Empty placeholders count as empty (they do not show in the slideshow)."""
+        import pptx_check as pc
+        step = 0.25
+        sw, sh_ = self.prs.slide_width / EMU_CM, self.prs.slide_height / EMU_CM
+        cols, rows = int((sw - 2 * margin) / step), int((sh_ - 2 * margin) / step)
+        busy = [[False] * cols for _ in range(rows)]
+        sl = self.slide(slide)
+        pt_cm = 2.54 / 72
+
+        def mark(l, t, w, h):
+            l, t = l - margin - 0.2, t - margin - 0.2
+            for r in range(max(0, int(t / step)), min(rows, int((t + h + 0.4) / step) + 1)):
+                for c in range(max(0, int(l / step)), min(cols, int((l + w + 0.4) / step) + 1)):
+                    busy[r][c] = True
+        # what is drawn, not the frames: a body placeholder with three lines leaves the rest free
+        for it in pc.collect(sl, slide):
+            if it.kind == "plain" and not it.frame:
+                continue
+            if it.kind == "text":
+                pc.estimate(it)
+            b = it.ink
+            mark(b.l * pt_cm, b.t * pt_cm, b.w * pt_cm, b.h * pt_cm)
+        title = sl.shapes.title
+        if title is not None and title.top is not None:
+            mark(0, 0, sw, (title.top + title.height) / EMU_CM)   # nothing goes beside the title
+        best, heights = (0, 0, 0, 0, 0), [0] * cols      # area, row, col, w, h (largest rectangle in a histogram)
+        for r in range(rows):
+            for c in range(cols):
+                heights[c] = 0 if busy[r][c] else heights[c] + 1
+            stack = []
+            for c in range(cols + 1):
+                hgt = heights[c] if c < cols else 0
+                start = c
+                while stack and stack[-1][1] >= hgt:
+                    start, top_h = stack.pop()
+                    area = top_h * (c - start)
+                    if area > best[0]:
+                        best = (area, r - top_h + 1, start, c - start, top_h)
+                stack.append((start, hgt))
+        _, r, c, w, h = best
+        if not w:
+            raise EditError(f"slide {slide} has no empty area left")
+        return [round(margin + c * step, 2), round(margin + r * step, 2), round(w * step, 2), round(h * step, 2)]
+
+    def theme(self) -> dict:
+        """The template's colours (hex) and fonts: use these names in style(color=...) so new text
+        matches the deck."""
+        master = self.prs.slide_masters[0]
+        part = next(rel.target_part for rel in master.part.rels.values() if rel.reltype.endswith("/theme"))
+        from lxml import etree
+        root = etree.fromstring(part.blob, etree.XMLParser(resolve_entities=False, no_network=True))
+        out = {"colors": {}, "fonts": {}}
+        scheme = root.find(".//a:clrScheme", _NS)
+        for el in (scheme if scheme is not None else []):
+            name = etree.QName(el).localname
+            v = (el[0].get("lastClr") or el[0].get("val")) if len(el) else None   # a system colour has lastClr
+            out["colors"][{"dk1": "dark1", "lt1": "light1", "dk2": "dark2", "lt2": "light2"}.get(name, name)] = v
+        for kind in ("major", "minor"):
+            f = root.find(f".//a:fontScheme/a:{kind}Font", _NS)
+            if f is not None:
+                lat, ea = f.find("a:latin", _NS), f.find("a:ea", _NS)
+                jpan = f.find("a:font[@script='Jpan']", _NS)   # the ea entry is often empty and this one holds it
+                out["fonts"]["headings" if kind == "major" else "body"] = {
+                    "latin": lat.get("typeface") if lat is not None else None,
+                    "east_asian": (ea.get("typeface") if ea is not None else None)
+                    or (jpan.get("typeface") if jpan is not None else None)}
+        return out
+
+    def inspect(self, slides=None) -> str:
+        """A map of the deck for planning edits: per slide its layout, each shape with id, kind,
+        box in cm, font size and text, the problems the layout check finds, and the largest empty
+        area. Returns the text (and prints it)."""
+        import pptx_check as pc
+        nums = slide_numbers(str(slides), len(self.prs.slides)) if slides else range(1, len(self.prs.slides) + 1)
+        rep = self.check(slides=",".join(map(str, nums)), engine="estimate", quiet=True)
+        th = self.theme()
+        lines = [f"{len(self.prs.slides)} slide(s), {self.prs.slide_width / EMU_CM:.2f} x {self.prs.slide_height / EMU_CM:.2f} cm; "
+                 f"theme colours: " + ", ".join(f"{k} {v}" for k, v in th["colors"].items() if v)
+                 + "; fonts: " + ", ".join(f"{k} {v['latin']}/{v['east_asian']}" for k, v in th["fonts"].items())]
+        for n in nums:
+            sl = self.slide(n)
+            notes = sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip()
+            lines.append(f"\n## Slide {n} [{sl.slide_layout.name} / {layout_kind(sl.slide_layout)}]"
+                         + (f" notes: {notes[:40]!r}" if notes else ""))
+            for shp in sl.shapes:
+                kind = pc._kind(shp)
+                ph = f" ph:{shp.placeholder_format.idx}" if shp.is_placeholder else ""
+                box = (f"{shp.left / EMU_CM:.1f},{shp.top / EMU_CM:.1f} {shp.width / EMU_CM:.1f}x{shp.height / EMU_CM:.1f}"
+                       if shp.left is not None and shp.width is not None else "?")
+                extra = ""
+                if shp.has_text_frame and shp.text_frame.text.strip():
+                    paras = shp.text_frame.paragraphs
+                    size = next((r.font.size.pt for p in paras for r in p.runs if r.font.size), None) \
+                        or pc._style_size(shp, paras[0].level)
+                    text = shp.text_frame.text.replace("\n", " / ")
+                    extra = f" {size or '?'}pt {len(paras)} para: {text[:70]!r}"
+                elif getattr(shp, "has_table", False) and shp.has_table:
+                    extra = f" {len(shp.table.rows)}x{len(shp.table.columns)}"
+                lines.append(f"- {shp.shape_id} {shp.name!r} [{kind}{ph}] {box}{extra}")
+            for prob in rep.problems.get(n, []):
+                lines.append(f"  ! {prob}")
+            try:
+                f = self.free_area(n)
+                lines.append(f"  free: {f[0]},{f[1]} {f[2]}x{f[3]} cm")
+            except EditError:
+                lines.append("  free: none")
+        out = "\n".join(lines)
+        print(out)
+        return out
+
+    def render(self, out, slides=None, sheet: bool = True, before=None) -> list[Path]:
+        """Pictures of slides to look at (PowerPoint needed): one PNG per slide in out, plus
+        sheet.png with them side by side and numbered, so a whole deck is one picture. before: an
+        earlier version of the deck; then compare.png puts each slide before and after side by side."""
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        want = set(slide_numbers(str(slides), len(self.prs.slides))) if slides else None
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td) / "now.pptx"
+            self.prs.save(tmp)
+            now = _render_file(tmp, want, out / "now" if before else out)
+            if before:
+                old = _render_file(Path(before), None, out / "before")
+        if before:
+            match = _match_slides(Path(before), self.prs)
+            pngs, labels = [], []
+            for n in sorted(now):
+                was = match.get(n)
+                pngs += [old.get(was) if was else None, now[n]]
+                labels += [f"was slide {was}" if was else "new slide", f"slide {n} now"]
+            made = [_sheet(pngs, labels, out / "compare.png", cols=2)]
+            print(f"[deck] {out / 'compare.png'}: each slide as it was (left, found by its title and text) and now (right)")
+            return made
+        made = [now[n] for n in sorted(now)]
+        if sheet and made:
+            sheets = []
+            for k in range(0, len(made), 12):
+                chunk = sorted(now)[k:k + 12]
+                name = "sheet.png" if len(made) <= 12 else f"sheet-{k // 12 + 1}.png"
+                sheets.append(_sheet([now[n] for n in chunk], [str(n) for n in chunk], out / name, cols=3))
+            print("[deck] " + ", ".join(map(str, sheets)) + ": all slides in one picture, numbered")
+            made = sheets + made
+        return made
+
+    def check(self, slides=None, render=None, engine: str = "auto", quiet: bool = False):
         """Save to a temporary copy and run pptx_check on it: text that does not fit, shapes
         drawn over each other, shapes off the slide. render: a folder for a PNG per slide
         (needs PowerPoint) to look at. Prints the report and returns it."""
@@ -450,8 +608,95 @@ class Deck:
             self.prs.save(tmp)
             rep = pc.check(tmp, pc.parse_slides(str(slides)) if slides else None, engine,
                            Path(render) if render else None)
-            print(pc.to_markdown(tmp, rep))
+            if not quiet:
+                print(pc.to_markdown(tmp, rep))
         return rep
+
+
+_THEME = {"dark1": "DARK_1", "light1": "LIGHT_1", "dark2": "DARK_2", "light2": "LIGHT_2",
+          **{f"accent{i}": f"ACCENT_{i}" for i in range(1, 7)}, "hlink": "HYPERLINK"}
+
+
+def _set_color(color_format, value) -> None:
+    from pptx.dml.color import RGBColor
+    from pptx.enum.dml import MSO_THEME_COLOR
+    v = str(value).strip().lstrip("#")
+    if v.lower() in _THEME:
+        color_format.theme_color = getattr(MSO_THEME_COLOR, _THEME[v.lower()])
+    elif re.fullmatch(r"[0-9A-Fa-f]{6}", v):
+        color_format.rgb = RGBColor.from_string(v.upper())
+    else:
+        raise EditError(f"colour {value!r}: give RRGGBB or one of {', '.join(_THEME)}")
+
+
+def _signature(slide) -> tuple[str, str]:
+    title = slide.shapes.title.text_frame.text.strip() if slide.shapes.title is not None else ""
+    body = " ".join(sh.text_frame.text for sh in slide.shapes if sh.has_text_frame)
+    return title, body
+
+
+def _match_slides(before: Path, prs) -> dict[int, int]:
+    """{slide now: slide it was} by title, then by shared text, nearest position on ties; slides
+    added since have no entry."""
+    from difflib import SequenceMatcher
+    from pptx import Presentation
+    old = [_signature(s) for s in Presentation(before).slides]
+    new = [_signature(s) for s in prs.slides]
+    scores = []
+    for n, (title, body) in enumerate(new, start=1):
+        for k, (t2, b2) in enumerate(old, start=1):
+            sc = (1.0 if title and title == t2 else 0.0) + SequenceMatcher(None, body, b2).ratio() - abs(n - k) * 0.01
+            if sc >= 0.6:
+                scores.append((sc, n, k))
+    out, taken = {}, set()
+    for sc, n, k in sorted(scores, reverse=True):   # best pairs first, so a copy with the same title
+        if n not in out and k not in taken:           # does not take the original's partner
+            out[n] = k
+            taken.add(k)
+    return out
+
+
+def _render_file(path: Path, want, out: Path) -> dict[int, Path]:
+    """{slide number: PNG} through PowerPoint."""
+    import pptx_check as pc
+    out.mkdir(parents=True, exist_ok=True)
+    measured, why = pc.measure_powerpoint(path, want, out)
+    if measured is None:
+        raise EditError(f"no pictures: {why}" if pe._office.available() else
+                        "no pictures: rendering needs PowerPoint on Windows. Check the layout with check() instead")
+    return {int(re.search(r"(\d+)\.png$", p).group(1)): Path(p) for p in measured[2]}
+
+
+def _sheet(pngs: list, labels: list[str], target: Path, cols: int, width: int = 480) -> Path:
+    """Pictures side by side with a label each; a missing slide is a grey box."""
+    from PIL import Image, ImageDraw
+    thumbs = []
+    for p in pngs:
+        if p is None:
+            thumbs.append(None)
+            continue
+        with Image.open(p) as im:
+            thumbs.append(im.convert("RGB").resize((width, int(width * im.height / im.width))))
+    h = max((t.height for t in thumbs if t is not None), default=270)
+    rows = (len(thumbs) + cols - 1) // cols
+    pad, lab = 8, 22
+    sheet = Image.new("RGB", (cols * (width + pad) + pad, rows * (h + lab + pad) + pad), (90, 90, 90))
+    draw = ImageDraw.Draw(sheet)
+    try:
+        from PIL import ImageFont
+        font = ImageFont.load_default(size=15)
+    except TypeError:                     # Pillow before 10.1 has one size only
+        font = None
+    for k, (t, label) in enumerate(zip(thumbs, labels)):
+        x, y = pad + (k % cols) * (width + pad), pad + (k // cols) * (h + lab + pad)
+        draw.text((x + 2, y + 3), label, fill=(255, 255, 255), font=font)
+        if t is None:
+            draw.rectangle([x, y + lab, x + width, y + lab + h], fill=(150, 150, 150))
+            draw.text((x + 8, y + lab + 8), "(not in the earlier version)", fill=(0, 0, 0), font=font)
+        else:
+            sheet.paste(t, (x, y + lab))
+    sheet.save(target)
+    return target
 
 
 def _copy_tree(part, package, done: dict):
@@ -567,6 +812,14 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("layouts", help="the deck's layouts, their kind and placeholders")
     p.add_argument("file", type=Path)
+    p = sub.add_parser("inspect", help="a map of the deck: shapes, font sizes, problems, empty areas, theme")
+    p.add_argument("file", type=Path)
+    p.add_argument("--slides")
+    p = sub.add_parser("render", help="PNG per slide and one numbered sheet of them all (needs PowerPoint)")
+    p.add_argument("file", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--slides")
+    p.add_argument("--before", type=Path, help="an earlier version: compare.png shows each slide before and after")
     p = sub.add_parser("apply", help="apply a JSON list of steps")
     p.add_argument("file", type=Path)
     p.add_argument("steps", type=Path)
@@ -582,6 +835,12 @@ def main(argv=None) -> int:
     p.add_argument("--render", type=Path, help="write a PNG per slide here (needs PowerPoint)")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "inspect":
+            Deck(a.file).inspect(a.slides)
+            return 0
+        if a.cmd == "render":
+            Deck(a.file).render(a.out, a.slides, before=a.before)
+            return 0
         if a.cmd == "layouts":
             d = Deck(a.file)
             for l in d.layouts():

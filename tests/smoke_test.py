@@ -313,6 +313,25 @@ def deck_api(d: Path) -> None:
           abs(t1.top / 360000 - 1.0) < 0.01 and t1.left > 0 and t1.width > 0
           and all(r.font.size and r.font.size.pt == 20 for p in prs.slides[3].shapes[1].text_frame.paragraphs for r in p.runs)
           and any(sh.has_text_frame and sh.text_frame.text == "要確認" for sh in prs.slides[0].shapes), o)
+    o = run(deck, "inspect", built, "--slides", "2")
+    free = re.search(r"free: ([\d.]+),([\d.]+) ([\d.]+)x([\d.]+) cm", o)
+    check("deck inspect: shapes with font size, theme colours and fonts, and the empty area under short bullets",
+          "accent1 4F81BD" in o and "## Slide 2 [Title and Content / content]" in o and "pt 2 para: '市場は成長 / 中小企業向け'" in o
+          and free is not None and float(free[3]) > 8 and float(free[4]) > 5, o)
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    dk = deck_mod.Deck(built)
+    box = dk.free_area(2)
+    dk.picture(2, d / "red.png", box="free")
+    dk.style(2, "ph:1", color="accent2")
+    pic = [sh for sh in dk.slide(2).shapes if sh.shape_type == 13][0]
+    body = dk.slide(2).shapes[1].text_frame.paragraphs[0].runs[0]
+    check("deck: a picture placed in the free area stays clear of the text; a theme colour is kept as one",
+          pic.top / 360000 >= box[1] - 0.01 and body.font.color.theme_color is not None
+          and not any("Overlap" in p for p in sum(dk.check(engine="estimate", quiet=True).problems.values(), [])), str(box))
+    match = deck_mod._match_slides(built, Presentation(out))
+    check("deck render --before pairs each slide with what it was by title and text, not by number",
+          match == {1: 1, 4: 2, 5: 3, 6: 4, 7: 5}, str(match))
     bad = d / "bad.json"
     bad.write_text('[{"op": "explode"}]', encoding="utf-8")
     o = run(deck, "apply", built, bad, "--out", d / "x.pptx", expect_ok=False)
@@ -324,6 +343,11 @@ def deck_api(d: Path) -> None:
                            errors="replace", env={**os.environ, "DECKS": f"{built}|{out}"})
         check("deck: PowerPoint opens the built and the edited deck", "slides=5" in r.stdout and "slides=7" in r.stdout
               and "OPEN FAILED" not in r.stdout, r.stdout + r.stderr)
+        o = run(deck, "render", out, "--out", d / "shots")
+        o += run(deck, "render", out, "--out", d / "cmp", "--slides", "1-4", "--before", built)
+        check("deck render: one numbered sheet of every slide, and a before/after picture",
+              (d / "shots" / "sheet.png").exists() and (d / "shots" / "slide-007.png").exists()
+              and (d / "cmp" / "compare.png").exists(), o)
 
 
 def pptx_layout(d: Path) -> None:

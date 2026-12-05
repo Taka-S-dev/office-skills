@@ -95,6 +95,8 @@ python office-edit/scripts/pptx_edit.py 提案.pptx table 2 --shape 3 --data 行
 python office-edit/scripts/pptx_check.py 提案.pptx --render png/       # 枠からはみ出した文字、図との重なり、スライド外
 python office-edit/scripts/deck.py build 社内テンプレート.pptx 骨子.md --out 提案.pptx --render png/   # Markdown の骨子からテンプレートのレイアウトで作る
 python office-edit/scripts/deck.py apply 提案.pptx 手順.json --out 提案_v2.pptx   # 他資料からの取り込み・移動・書式などを一括で
+python office-edit/scripts/deck.py inspect 提案.pptx                       # 全スライドの図形・文字サイズ・問題・空き場所・テーマ色を一覧
+python office-edit/scripts/deck.py render 提案_v2.pptx --out png/ --before 提案.pptx   # 全体を 1 枚の画像に、変更前後を並べた画像も
 python office-edit/scripts/pdf_tool.py merge out.pdf a.pdf b.pdf
 python office-edit/scripts/pdf_headings.py 仕様書.pdf --out toc.txt   # 全ページから章・節を拾ってしおり用リストに
 python office-edit/scripts/pdf_tool.py bookmarks 仕様書.pdf --set toc.txt --out 仕様書_bm.pdf

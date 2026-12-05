@@ -136,7 +136,23 @@ rather than guessing.
 ## PowerPoint: build and edit freely with deck.py
 
 `scripts/deck.py` holds every PowerPoint operation as a safe building block, so you can do what
-the request needs instead of what one command allows. Pick the way in that fits:
+the request needs instead of what one command allows.
+
+**Work in a loop: map, change, look.**
+
+1. `deck.py inspect deck.pptx [--slides 2-5]`: one map of the deck. Per slide its layout, every
+   shape with id, kind, box in cm, font size and text, what the layout check finds (`!` lines),
+   and `free:`, the largest empty area. On top, the theme's colours and fonts. Plan from this
+   instead of reading the XML or guessing coordinates.
+2. Change it (below). Put new things where `free` says (`box="free"`), and colour them with
+   theme names (`"accent1"`) so they match the template.
+3. `deck.py render new.pptx --out png/` writes `sheet.png`, every slide numbered in one picture:
+   read that one image to see the whole deck. `--before old.pptx` writes `compare.png` with
+   each slide as it was beside how it is now (paired by title and text, so inserted slides do
+   not shift the pairs): read it to confirm you changed what you meant and nothing else.
+   Rendering needs PowerPoint; without it, rely on `inspect` and say the deck was not seen.
+
+Pick the way in that fits:
 
 - **An outline of new slides** (「この内容でスライドを作って」): write Markdown and build it in
   the user's template. `# 題` is the title slide (later `#` are section slides), `## 題` a slide,
@@ -168,7 +184,11 @@ the request needs instead of what one command allows. Pick the way in that fits:
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)`, `chart(n, shape, rows)` | new table in the deck's style; fill a table; replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align)` | a text box |
 | `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)` | move, resize, restyle, delete, shrink to fit |
-| `layouts()`, `shapes(n)`, `check(slides, render)` | what is there; the layout check |
+| `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
+| `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
+| `check(slides, render)`, `render(out, slides, before)` | the layout check; slide pictures, one sheet of all, before/after |
+
+Colours are `"RRGGBB"` or a theme colour: `accent1` to `accent6`, `dark1`, `light1`, `dark2`, `light2`.
 
 Shapes are named by id, exact name, `"title"` or `"ph:N"` (`shapes(n)` or `pptx_edit.py list`).
 
