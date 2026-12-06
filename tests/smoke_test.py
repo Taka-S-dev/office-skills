@@ -1816,6 +1816,116 @@ def diff_formats(d: Path) -> None:
 
 
 
+def deck_lining_up(d: Path) -> None:
+    """Lining shapes up without computing cm: align, distribute, match_size, grid boxes and snap;
+    lines attached to shapes come along to the connection sites PowerPoint itself uses, an oval's
+    and a triangle's included (their sites are not numbered as a rectangle's)."""
+    import io, contextlib, json as _json
+    from pptx import Presentation
+    sys.path.insert(0, str(EDIT))
+    import deck as deck_mod
+    import pptx_check as pc
+    from pptx_edit import EditError, EMU_CM
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    out = d / "lining.pptx"
+    with contextlib.redirect_stdout(io.StringIO()):
+        dk = deck_mod.Deck.new(out)
+        n = dk.add_slide(title="流れ", layout="Title Only")
+        a = dk.add_shape(n, "rect", [2, 5, 5, 2], text="A")
+        b = dk.add_shape(n, "oval", [9, 5.3, 4, 3], text="B")
+        c = dk.add_shape(n, "triangle", [20, 4.8, 5, 2.5], text="C")
+        ab = dk.add_line(n, a, b)
+        bc = dk.add_line(n, b, c)
+        dk.align(n, [a, b, c], "middle")
+        dk.distribute(n, [a, b, c], within="area")
+        area = dk.grid(n)["area"]
+        half = dk.add_text(n, "左半分", {"cols": "1-6", "rows": "6"})
+        refused = []
+        for bad in ({"cols": "0-3"}, {"cols": "8-2"}, {"columns": "1-6"}, [1, 2, 3]):
+            try:
+                dk.add_text(n, "x", bad)
+                refused.append(None)
+            except EditError as e:
+                refused.append(str(e))
+        before = [(sh.shape_id, sh.left, sh.top) for sh in dk.slide(n).shapes]
+        try:
+            dk.align(n, [a, "no such shape"], "left")
+            kept = False
+        except EditError:
+            kept = [(sh.shape_id, sh.left, sh.top) for sh in dk.slide(n).shapes] == before
+        n2 = dk.add_slide(title="ずれ", layout="Title Only")
+        p1 = dk.add_shape(n2, "rect", [5.0, 5, 6, 2])
+        p2 = dk.add_shape(n2, "rect", [5.2, 8, 6, 2])
+        p3 = dk.add_shape(n2, "rect", [14, 5.0, 6, 4])
+        p4 = dk.add_shape(n2, "rect", [22, 6.0, 6, 2])          # middle-aligned with p3, top 1 cm apart
+        p5 = dk.add_shape(n2, "rect", [14, 12.0, 6, 2])
+        p6 = dk.add_shape(n2, "rect", [14.3, 15.0, 4, 2])
+        dk.match_size(n2, [p5, p6])
+        moves = dk.snap(slides=str(n2))
+        dk.save()
+    p = Presentation(out)
+    s = {sh.shape_id: sh for sh in p.slides[0].shapes}
+
+    def cxn(line, tag):
+        return s[line]._element.find(f".//{A}{tag}")
+    check("add_line attaches to the sites PowerPoint numbers: an oval's left is 2 and right 6, a triangle's left 1",
+          cxn(ab, "stCxn").get("idx") == "3" and cxn(ab, "endCxn").get("idx") == "2"
+          and cxn(bc, "stCxn").get("idx") == "6" and cxn(bc, "endCxn").get("idx") == "1",
+          str([(cxn(x, t).get("idx")) for x in (ab, bc) for t in ("stCxn", "endCxn")]))
+    mid = [s[k].top + s[k].height / 2 for k in (a, b, c)]
+    lefts = [s[k].left for k in (a, b, c)]
+    gaps = [s[b].left - (s[a].left + s[a].width), s[c].left - (s[b].left + s[b].width)]
+    check("align middle lines up the middles; distribute within the area puts the ends at its edges, gaps equal",
+          max(mid) - min(mid) <= 2 and abs(gaps[0] - gaps[1]) <= 2
+          and abs(lefts[0] / EMU_CM - area[0]) < 0.01
+          and abs((s[c].left + s[c].width) / EMU_CM - (area[0] + area[2])) < 0.01, f"{mid} {gaps} {lefts} {area}")
+    ln = s[ab]
+    ln2 = s[bc]
+    tri_left = s[c].left + s[c].width / 4
+    check("lines follow the moved shapes to their sites: rectangle's right, oval's left and right, triangle's left",
+          abs(ln.begin_x - (s[a].left + s[a].width)) <= 2 and abs(ln.end_x - s[b].left) <= 2
+          and abs(ln.begin_y - mid[0]) <= 2 and abs(ln2.begin_x - (s[b].left + s[b].width)) <= 2
+          and abs(ln2.end_x - tri_left) <= 2, f"{ln.begin_x} {ln.end_x} {ln2.begin_x} {ln2.end_x} {tri_left}")
+    hb = s[half]
+    cw = (area[2] - 0.5 * 11) / 12
+    check("a grid box {cols: 1-6, rows: 6} is the left half of the content area's bottom row",
+          abs(hb.left / EMU_CM - area[0]) < 0.02 and abs(hb.width / EMU_CM - (6 * cw + 5 * 0.5)) < 0.02
+          and abs((hb.top + hb.height) / EMU_CM - (area[1] + area[3])) < 0.02, f"{hb.left} {hb.width} {area}")
+    check("bad grid boxes are refused, and a failed align moves nothing",
+          all(refused) and "columns 1 to 12" in refused[0] and "unknown key" in refused[2] and kept,
+          str(refused) + str(kept))
+    t = {sh.shape_id: sh for sh in p.slides[1].shapes}
+    check("snap brings almost-aligned edges together and leaves middle-aligned shapes alone",
+          t[p1].left == t[p2].left == deck_mod._cm(5.0) and t[p4].top == deck_mod._cm(6.0)
+          and t[p6].left == deck_mod._cm(14) and t[p6].width == t[p5].width
+          and not pc.near_edges(p.slides[1]) and len(moves) == 2, str(moves))
+    with contextlib.redirect_stdout(io.StringIO()):
+        steps = d / "align_steps.json"
+        steps.write_text(_json.dumps([{"op": "align", "slide": 1, "shapes": [a, c], "to": "top"},
+                                      {"op": "distribute", "slide": 1, "shapes": [a, b, c], "gap": 1}]),
+                         encoding="utf-8")
+    o = run(EDIT / "deck.py", "apply", out, steps, "--out", d / "lining2.pptx")
+    q = {sh.shape_id: sh for sh in Presentation(d / "lining2.pptx").slides[0].shapes}
+    check("align and distribute run as JSON steps",
+          q[a].top == q[c].top and abs(q[b].left - (q[a].left + q[a].width) - deck_mod._cm(1)) <= 2
+          and not pptx_structure(d / "lining2.pptx"), o[-300:])
+    if have_powerpoint():
+        import _office
+        script = (
+            "$ErrorActionPreference = 'Stop'\n$app = New-Object -ComObject PowerPoint.Application\n"
+            "$p = $app.Presentations.Open($env:DECK, $true, $false, $false)\n$s = $p.Slides(1)\n"
+            "function Ends($c) { '{0:N1},{1:N1},{2:N1},{3:N1}' -f $c.Left, $c.Top, $c.Width, $c.Height }\n"
+            "$was = @{}; foreach ($sh in $s.Shapes) { if ($sh.Connector) { $was[$sh.Name] = Ends $sh } }\n"
+            "foreach ($sh in $s.Shapes) { if (-not $sh.Connector -and $sh.Type -eq 1) { $sh.IncrementLeft(1); "
+            "$sh.IncrementLeft(-1) } }\n"
+            "foreach ($sh in $s.Shapes) { if ($sh.Connector) { 'LINE ' + $was[$sh.Name] + ' ' + (Ends $sh) } }\n"
+            "$p.Close()\nif ($env:OFFICE_USER_HAS_IT -ne '1') { $app.Quit() }\n")
+        o, _ = _office.run(script, "POWERPNT", {"DECK": str(out)})
+        rows = [x.split()[1:] for x in o.splitlines() if x.startswith("LINE ")]
+        check("PowerPoint, redrawing the lines from the shapes, puts them where they were saved",
+              len(rows) == 2 and all(r[0] == r[1] for r in rows), o[-400:])
+
+
 def deck_parts(d: Path) -> None:
     """Building without a template and drawing with deck alone: Deck.new gives a 16:9 deck whose
     layouts fit it; add_shape and add_line draw without the theme's shadow, in theme colours, a
@@ -2904,6 +3014,7 @@ def main() -> int:
         deck_saved_twice(d)
         diff_formats(d)
         deck_parts(d)
+        deck_lining_up(d)
         pptx_check_look(d)
         if os.name == "nt":
             office_left_hidden(d)

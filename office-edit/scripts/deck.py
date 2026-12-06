@@ -11,6 +11,8 @@ Three ways in, all doing the same operations:
        d.add_slide(title="売上の推移", body="前年比 12% 増\\n  新規顧客が牽引", picture="chart.png")
        d.insert_from("other.pptx", slides="2-3")       # slides of another deck, its pictures and charts too
        d.place(2, "Title 1", top=1.0)                  # cm
+       d.add_text(2, "補足", box={"cols": "7-12"})       # the right half of the content area
+       d.align(3, ["4", "5", "6"], "middle"); d.distribute(3, ["4", "5", "6"])
        d.style(2, "ph:1", size=20, color="C00000")
        d.notes(2, "ここで前年比を強調する")
        d.save("out.pptx")
@@ -447,8 +449,7 @@ class Deck:
             if holder.is_placeholder and not (holder.has_text_frame and holder.text_frame.text.strip()):
                 holder._element.getparent().remove(holder._element)    # an empty placeholder makes room
         elif box is not None:
-            if box == "free":
-                box = self.free_area(slide)
+            box = self._box(slide, box)
             target = tuple(_cm(v) for v in box)
         if target:
             bl, bt, bw, bh = target
@@ -580,8 +581,7 @@ class Deck:
         `replace`, keeping its box, crop, rotation, outline and effects (the new image is cropped
         to the box if its proportions differ; refit=True fits it in the box at its own
         proportions instead). alt: the text a screen reader speaks for it (代替テキスト)."""
-        if box == "free":
-            box = self.free_area(slide)
+        box = self._box(slide, box)
         sl = self.slide(slide)
         before = {sh.shape_id for sh in sl.shapes}
         pe.cmd_picture(self.prs, SimpleNamespace(slide=slide, image=str(image), into=None if into is None else str(into),
@@ -613,8 +613,7 @@ class Deck:
         rows = [[str(c) for c in r] for r in rows]
         if not rows:
             raise EditError("no rows")
-        if box == "free":
-            box = self.free_area(slide)
+        box = self._box(slide, box)
         ncols = max(len(r) for r in rows)
         l, t, w, h = (_cm(v) for v in box) if box else (_cm(1.5), _cm(4), self.prs.slide_width - _cm(3), self.prs.slide_height - _cm(5.5))
         # the box's height is a limit: the largest size whose rows fit in it, never below 10 pt
@@ -677,8 +676,7 @@ class Deck:
         for j, name in enumerate(head[1:], start=1):
             data.add_series(name, [pe._number(r[j] if j < len(r) else "", f"row {i} column {j + 1}")
                                    for i, r in enumerate(body, start=2)])
-        if box == "free":
-            box = self.free_area(slide)
+        box = self._box(slide, box)
         l, t, w, h = (_cm(v) for v in box)
         frame = self.slide(slide).shapes.add_chart(kinds[kind], l, t, w, h, data)
         chart = frame.chart
@@ -739,8 +737,7 @@ class Deck:
         anchor: "top", "middle" or "bottom"; line_spacing: a multiple such as 1.2. Japanese text
         is marked as Japanese, so PowerPoint keeps 、 and 。 off the start of a line."""
         _text_box_args(align, anchor)
-        if box == "free":
-            box = self.free_area(slide)
+        box = self._box(slide, box)
         tb = self.slide(slide).shapes.add_textbox(*(_cm(v) for v in box))
         tf = tb.text_frame
         tf.word_wrap = True
@@ -767,8 +764,7 @@ class Deck:
         if kind not in kinds:
             raise EditError(f"shape kind {kind!r}: choose from {', '.join(kinds)}")
         _text_box_args(align, anchor)
-        if box == "free":
-            box = self.free_area(slide)
+        box = self._box(slide, box)
         sh = self.slide(slide).shapes.add_shape(kinds[kind], *(_cm(v) for v in box))
         _plain_style(sh)
         if fill:
@@ -810,24 +806,26 @@ class Deck:
             if isinstance(p, (list, tuple)):
                 return None, (_cm(p[0]), _cm(p[1]))
             sh = self.shape(slide, p)
-            return sh, (sh.left + sh.width / 2, sh.top + sh.height / 2)
+            (l, t, w, h), _ = self._frame(sh)
+            return sh, (l + w / 2, t + h / 2)
         a_sh, a_mid = centre(start)
         b_sh, b_mid = centre(end)
-
-        def side(sh, toward):
-            """The connection site (0 top, 1 left, 2 bottom, 3 right) of a shape facing a point."""
-            cx, cy = sh.left + sh.width / 2, sh.top + sh.height / 2
-            dx, dy = (toward[0] - cx) / max(sh.width, 1), (toward[1] - cy) / max(sh.height, 1)
-            if abs(dx) >= abs(dy):
-                return (3, (sh.left + sh.width, cy)) if dx > 0 else (1, (sh.left, cy))
-            return (2, (cx, sh.top + sh.height)) if dy > 0 else (0, (cx, sh.top))
-        a_site, a_pt = side(a_sh, b_mid) if a_sh is not None else (None, a_mid)
-        b_site, b_pt = side(b_sh, a_mid) if b_sh is not None else (None, b_mid)
+        a_site, a_pt = self._facing(a_sh, b_mid) if a_sh is not None else (None, a_mid)
+        b_site, b_pt = self._facing(b_sh, a_mid) if b_sh is not None else (None, b_mid)
         ln = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, int(a_pt[0]), int(a_pt[1]), int(b_pt[0]), int(b_pt[1]))
-        if a_sh is not None:
-            ln.begin_connect(a_sh, a_site)
-        if b_sh is not None:
-            ln.end_connect(b_sh, b_site)
+        loose = []
+        # only the attachment: python-pptx's begin_connect also moves the end to the site a
+        # rectangle would have, wrong for an oval or a triangle
+        for sh, site, attach in ((a_sh, a_site, ln._connect_begin_to), (b_sh, b_site, ln._connect_end_to)):
+            if sh is None:
+                continue
+            if site is None:
+                loose.append(sh.name)
+                continue
+            attach(sh, site)
+        if loose:
+            print(f"[deck] slide {slide}: the line ends at {', '.join(repr(x) for x in loose)} without being "
+                  "attached (its connection points are not known); it will not follow when moved")
         _plain_style(ln)
         _set_color(ln.line.color, color)
         ln.line.width = Pt(float(width))
@@ -970,7 +968,7 @@ class Deck:
         """Move or resize a shape: box [left, top, width, height] or any of them, in cm."""
         sh = self.shape(slide, shape)
         if box:
-            left, top, width, height = box
+            left, top, width, height = self._box(slide, box)
         groups = _groups_of(sh._element)              # innermost first
         # positions are given on the slide; inside a group they are stored in its own coordinates
         # outside a group python-pptx gives the box a placeholder inherits from its layout
@@ -985,10 +983,335 @@ class Deck:
             setattr(sh, attr, int(round(v)))
         for g in groups:                              # each group's frame grows to hold its shapes
             _refit_group(g)
+        # lines attached to the shape (or to a shape in it, for a group) follow it
+        ids = {e.get("id") for e in sh._element.iter(f"{{{_NS['p']}}}cNvPr")}
+        followed = self._reroute(slide, ids, skip=sh._element)
         l, t, w, h = _slide_box(sh._element, groups) if groups else (sh.left, sh.top, sh.width, sh.height)
         print(f"[deck] slide {slide}, shape {sh.shape_id} {sh.name!r} at "
               f"{l / EMU_CM:.1f},{t / EMU_CM:.1f} cm, {w / EMU_CM:.1f} x {h / EMU_CM:.1f} cm"
-              + (" (inside a group)" if groups else ""))
+              + (" (inside a group)" if groups else "")
+              + (f"; {followed} attached line(s) follow it" if followed else ""))
+
+    # -- lining shapes up ------------------------------------------------------------------------
+
+    def grid(self, slide: int, cols: int = 12, rows: int = 6, gap: float = 0.5) -> dict:
+        """The layout grid: the deck's content area (the master's body placeholder, the same on
+        every slide, so things placed by it line up from slide to slide) split into cols x rows
+        cells with gap cm between them. All in cm: {"area": [l, t, w, h], "cols", "rows", "gap",
+        "col_width", "row_height"}."""
+        from pptx.enum.shapes import PP_PLACEHOLDER as P
+        if int(cols) < 1 or int(rows) < 1 or float(gap) < 0:
+            raise EditError(f"grid {cols} x {rows}, gap {gap}: give at least one column and row and a gap of 0 or more")
+        sl = self.slide(slide)
+        W, H = self.prs.slide_width, self.prs.slide_height
+        master = sl.slide_layout.slide_master
+        phs = {p.placeholder_format.type: p for p in master.placeholders if p.width}
+        if P.BODY in phs:
+            b = phs[P.BODY]
+            area = (b.left, b.top, b.width, b.height)
+        elif P.TITLE in phs:                          # below the title, inside its margins
+            t = phs[P.TITLE]
+            top = t.top + t.height + _cm(0.5)
+            area = (t.left, top, t.width, H - t.top - top)
+        else:
+            area = (_cm(1.5), _cm(1.5), W - _cm(3), H - _cm(3))
+        l, t, w, h = (v / EMU_CM for v in area)
+        cw = (w - gap * (cols - 1)) / cols
+        rh = (h - gap * (rows - 1)) / rows
+        if cw <= 0 or rh <= 0:
+            raise EditError(f"a {cols} x {rows} grid with {gap} cm gaps does not fit the content area "
+                            f"({w:.1f} x {h:.1f} cm)")
+        return {"area": [round(l, 2), round(t, 2), round(w, 2), round(h, 2)], "cols": int(cols),
+                "rows": int(rows), "gap": float(gap), "col_width": round(cw, 3), "row_height": round(rh, 3)}
+
+    def grid_box(self, slide: int, cols="1-12", rows=None, grid=(12, 6), gap: float = 0.5) -> list[float]:
+        """The box [l, t, w, h] in cm of grid cells: cols "1-6" is the left half of a 12-column
+        grid, rows "1-3" the top half of 6 rows (all rows when not given). grid=(cols, rows)
+        sets the cells, e.g. (3, 1) for thirds. Any box argument takes the same as a dict:
+        box={"cols": "7-12", "rows": "2-6"}."""
+        n_cols, n_rows = (int(x) for x in grid)
+        g = self.grid(slide, n_cols, n_rows, gap)
+        c0, c1 = _span(cols, n_cols, "columns")
+        r0, r1 = _span(rows if rows is not None else f"1-{n_rows}", n_rows, "rows")
+        l, t = g["area"][0], g["area"][1]
+        cw, rh = g["col_width"], g["row_height"]
+        return [round(l + (c0 - 1) * (cw + gap), 2), round(t + (r0 - 1) * (rh + gap), 2),
+                round((c1 - c0 + 1) * cw + (c1 - c0) * gap, 2), round((r1 - r0 + 1) * rh + (r1 - r0) * gap, 2)]
+
+    def _box(self, slide: int, box):
+        """A box argument as [l, t, w, h] in cm: as given, "free" (the largest empty area), or
+        grid cells as a dict ({"cols": "1-6", "rows": "2-3", "grid": [12, 6]})."""
+        if box == "free":
+            return self.free_area(slide)
+        if isinstance(box, dict):
+            unknown = set(box) - {"cols", "rows", "grid", "gap"}
+            if unknown:
+                raise EditError(f"grid box {box!r}: unknown key(s) {', '.join(sorted(unknown))}; "
+                                "give cols, and rows, grid or gap if needed")
+            return self.grid_box(slide, **box)
+        if box is not None and (not isinstance(box, (list, tuple)) or len(box) != 4):
+            raise EditError(f"box {box!r}: give [left, top, width, height] in cm, \"free\" or grid cells "
+                            "such as {\"cols\": \"1-6\"}")
+        return box
+
+    def _frame(self, sh) -> tuple[tuple[float, float, float, float], float]:
+        """A shape's box on the slide in EMU (before its turn) and its turn in degrees."""
+        groups = _groups_of(sh._element)
+        box = _slide_box(sh._element, groups) if groups else (sh.left, sh.top, sh.width, sh.height)
+        return tuple(float(v or 0) for v in box), _slide_turn(sh._element, groups)
+
+    def _drawn(self, sh) -> tuple[float, float, float, float]:
+        """The box a shape covers as drawn, turned shapes included, in EMU."""
+        import math
+        (l, t, w, h), turn = self._frame(sh)
+        a = math.radians(turn)
+        c, s = abs(math.cos(a)), abs(math.sin(a))
+        vw, vh = w * c + h * s, w * s + h * c
+        return (l + w / 2 - vw / 2, t + h / 2 - vh / 2, vw, vh)
+
+    def _site_point(self, sh, side: str):
+        """(site index or None, point on the slide) of the connection site on a shape's side,
+        that side as drawn: a flipped shape's left site is on its right, a turned shape's sites
+        turn with it."""
+        import math
+        el = sh._element
+        (l, t, w, h), turn = self._frame(sh)
+        x = _xfrm_of(el)
+        fh = x is not None and x.get("flipH") in ("1", "true")
+        fv = x is not None and x.get("flipV") in ("1", "true")
+        own = {"left": "right", "right": "left"}.get(side, side) if fh else side
+        own = {"top": "bottom", "bottom": "top"}.get(own, own) if fv else own
+        prst = _preset(el)
+        fx, fy = _site_offset(prst or "rect", own, w, h)
+        if fh:
+            fx = w - fx
+        if fv:
+            fy = h - fy
+        a = math.radians(turn)
+        dx, dy = fx - w / 2, fy - h / 2
+        px = l + w / 2 + dx * math.cos(a) - dy * math.sin(a)
+        py = t + h / 2 + dx * math.sin(a) + dy * math.cos(a)
+        return (_SITES[prst][_SIDES.index(own)] if prst else None), (px, py)
+
+    def _facing(self, sh, toward):
+        """(site index or None, point) of the side of a shape that faces a point."""
+        (l, t, w, h), _ = self._frame(sh)
+        cx, cy = l + w / 2, t + h / 2
+        dx, dy = (toward[0] - cx) / max(w, 1), (toward[1] - cy) / max(h, 1)
+        side = ("right" if dx > 0 else "left") if abs(dx) >= abs(dy) else ("bottom" if dy > 0 else "top")
+        return self._site_point(sh, side)
+
+    def _reroute(self, slide: int, ids: set, skip=None) -> int:
+        """Redraw the lines attached to shapes that moved, from their sites' new places, as
+        PowerPoint does when a shape is dragged. Returns how many lines moved."""
+        P = _NS["p"]
+        sl = self.slide(slide)
+        moved = 0
+        for cx in list(sl._element.iter(f"{{{P}}}cxnSp")):
+            if cx is skip:
+                continue
+            ends = {}
+            for tag in ("stCxn", "endCxn"):
+                e = cx.find(f"p:nvCxnSpPr/p:cNvCxnSpPr/a:{tag}", _NS)
+                if e is not None:
+                    ends[tag] = (e.get("id"), int(e.get("idx", "0")))
+            if not any(i in ids for i, _ in ends.values()):
+                continue
+            x = cx.find("p:spPr/a:xfrm", _NS)
+            if x is None or x.find("a:off", _NS) is None:
+                continue
+            groups = _groups_of(cx)
+            l, t, w, h = _slide_box(cx, groups)
+            fh, fv = x.get("flipH") in ("1", "true"), x.get("flipV") in ("1", "true")
+            pts = {"stCxn": [l + (w if fh else 0), t + (h if fv else 0)],
+                   "endCxn": [l + (0 if fh else w), t + (0 if fv else h)]}
+            for tag, (sid, idx) in ends.items():
+                try:
+                    target = find_shape(sl, sid)
+                except EditError:
+                    continue
+                prst = _preset(target._element)
+                if prst is None or idx not in _SITES[prst]:
+                    continue                          # a site we do not know: leave that end
+                own = _SIDES[_SITES[prst].index(idx)]
+                el = target._element
+                xf = _xfrm_of(el)
+                side = own
+                if xf is not None and xf.get("flipH") in ("1", "true"):
+                    side = {"left": "right", "right": "left"}.get(side, side)
+                if xf is not None and xf.get("flipV") in ("1", "true"):
+                    side = {"top": "bottom", "bottom": "top"}.get(side, side)
+                pts[tag] = list(self._site_point(target, side)[1])
+            (bx, by), (ex, ey) = pts["stCxn"], pts["endCxn"]
+            box = (min(bx, ex), min(by, ey), abs(ex - bx), abs(ey - by))
+            lx, ly, lw, lh = _to_local(box, groups)
+            x.find("a:off", _NS).set("x", str(int(round(lx))))
+            x.find("a:off", _NS).set("y", str(int(round(ly))))
+            x.find("a:ext", _NS).set("cx", str(int(round(lw))))
+            x.find("a:ext", _NS).set("cy", str(int(round(lh))))
+            for attr, on in (("flipH", bx > ex), ("flipV", by > ey)):
+                if on:
+                    x.set(attr, "1")
+                elif attr in x.attrib:
+                    del x.attrib[attr]
+            moved += 1
+        return moved
+
+    def _many(self, slide: int, shapes, least: int = 1) -> list:
+        """Shapes named in a list (ids, names, "title", "ph:N"), each once, none inside another."""
+        if isinstance(shapes, (str, int)):
+            parts = str(shapes).split(",")
+            shapes = parts if all(p.strip().isdigit() for p in parts) else [shapes]
+        found = [self.shape(slide, str(s).strip()) for s in shapes]
+        if len(found) < least:
+            raise EditError(f"give at least {least} shapes; got {len(found)}")
+        els = [sh._element for sh in found]
+        for i, sh in enumerate(found):
+            if els.index(sh._element) != i:
+                raise EditError(f"shape {sh.shape_id} {sh.name!r} is named twice")
+            for g in _groups_of(sh._element):
+                if g in els:
+                    raise EditError(f"shape {sh.shape_id} {sh.name!r} is inside a group also named; name the "
+                                    "group or the shapes in it, not both")
+        return found
+
+    def _shift(self, slide: int, sh, dx: float, dy: float) -> bool:
+        if abs(dx) < 1 and abs(dy) < 1:               # under an EMU: already there
+            return False
+        (l, t, _, _), _ = self._frame(sh)
+        self.place(slide, sh.shape_id, left=(l + dx) / EMU_CM, top=(t + dy) / EMU_CM)
+        return True
+
+    def _reference(self, slide: int, relative: str, drawn: list) -> tuple:
+        if relative == "shapes":
+            l, t = min(b[0] for b in drawn), min(b[1] for b in drawn)
+            return (l, t, max(b[0] + b[2] for b in drawn) - l, max(b[1] + b[3] for b in drawn) - t)
+        if relative == "first":
+            return drawn[0]
+        if relative == "slide":
+            return (0, 0, self.prs.slide_width, self.prs.slide_height)
+        if relative == "area":
+            return tuple(_cm(v) for v in self.grid(slide)["area"])
+        raise EditError(f"relative {relative!r}: give 'shapes', 'first', 'slide' or 'area'")
+
+    def align(self, slide: int, shapes, to: str = "left", relative=None) -> None:
+        """Line shapes up as drawn (a turned shape by what it covers): to "left", "center",
+        "right", "top", "middle" or "bottom". relative: "shapes" (to the edge or middle of all of
+        them; the default for two or more), "first" (the first stays, the others come to it),
+        "slide", or "area" (the content area, see grid(); the default for one shape). Lines
+        attached to the shapes follow them."""
+        if to not in ("left", "center", "right", "top", "middle", "bottom"):
+            raise EditError(f"align to {to!r}: give left, center, right, top, middle or bottom")
+        shs = self._many(slide, shapes)
+        drawn = [self._drawn(sh) for sh in shs]
+        rl, rt, rw, rh = self._reference(slide, relative or ("shapes" if len(shs) > 1 else "area"), drawn)
+        moved = 0
+        for sh, (l, t, w, h) in zip(shs, drawn):
+            dx = {"left": rl - l, "center": rl + rw / 2 - (l + w / 2), "right": rl + rw - (l + w)}.get(to, 0)
+            dy = {"top": rt - t, "middle": rt + rh / 2 - (t + h / 2), "bottom": rt + rh - (t + h)}.get(to, 0)
+            moved += self._shift(slide, sh, dx, dy)
+        print(f"[deck] slide {slide}: {len(shs)} shape(s) aligned {to}, {moved} moved")
+
+    def distribute(self, slide: int, shapes, direction: str = "horizontal", gap=None, within=None) -> None:
+        """Space shapes evenly, in the order they stand: direction "horizontal" (left to right)
+        or "vertical" (top to bottom). Without gap the first and last stay where they are and the
+        space between neighbours becomes equal; gap (cm) puts exactly that much between
+        neighbours, starting from the first; within "area" or "slide" spreads them across the
+        content area or the slide, first at its start and last at its end."""
+        if direction not in ("horizontal", "vertical"):
+            raise EditError(f"distribute {direction!r}: give 'horizontal' or 'vertical'")
+        if gap is not None and within is not None:
+            raise EditError("give gap or within, not both")
+        shs = self._many(slide, shapes, least=2)
+        k = 0 if direction == "horizontal" else 1
+        items = sorted(((self._drawn(sh), sh) for sh in shs), key=lambda d: d[0][k] + d[0][k + 2] / 2)
+        sizes = sum(b[k + 2] for b, _ in items)
+        if within is not None:
+            ref = self._reference(slide, within, [b for b, _ in items])
+            start, span = ref[k], ref[k + 2]
+            step = (span - sizes) / (len(items) - 1)
+        elif gap is not None:
+            start, step = items[0][0][k], _cm(gap)
+        else:
+            first, last = items[0][0], items[-1][0]
+            start = first[k]
+            step = (last[k] + last[k + 2] - start - sizes) / (len(items) - 1)
+        pos, moved = start, 0
+        for b, sh in items:
+            d = pos - b[k]
+            moved += self._shift(slide, sh, d if k == 0 else 0, d if k == 1 else 0)
+            pos += b[k + 2] + step
+        note = " (they overlap: the shapes are wider than the space)" if step < 0 else ""
+        print(f"[deck] slide {slide}: {len(items)} shapes {direction}ly {step / EMU_CM:.2f} cm apart, "
+              f"{moved} moved{note}")
+
+    def match_size(self, slide: int, shapes, width: bool = True, height: bool = True, like=None) -> None:
+        """Give shapes the width and/or height of the first one (or of the shape like names);
+        each keeps its top left corner."""
+        shs = self._many(slide, shapes, least=1 if like is not None else 2)
+        ref = self.shape(slide, like) if like is not None else shs[0]
+        (_, _, w, h), _ = self._frame(ref)
+        stretched = []
+        for sh in shs:
+            if sh._element is ref._element:
+                continue
+            (_, _, sw, s_h), _ = self._frame(sh)
+            nw, nh = (w if width else sw), (h if height else s_h)
+            if sh._element.tag == f"{{{_NS['p']}}}pic" and sw and s_h and abs(nw / nh - sw / s_h) > 0.01:
+                stretched.append(sh.name)
+            self.place(slide, sh.shape_id, width=nw / EMU_CM, height=nh / EMU_CM)
+        if stretched:
+            print(f"[deck] slide {slide}: picture(s) {', '.join(repr(x) for x in stretched)} now have other "
+                  "proportions and look stretched; match only width or height for pictures")
+
+    def snap(self, slides=None, tolerance: float = None) -> list[str]:
+        """Line up the left and top edges that almost line up (what --consistency lists as
+        "almost aligned"): edges closer than tolerance cm come to one place, the template's
+        (a placeholder's edge) if one of them is, else the one most of them share, else the
+        first. Edges further apart, and shapes lined up by their middles or other edges, are
+        taken as meant. Returns what moved."""
+        from collections import Counter
+        import pptx_check as pc
+        tol = pc.NEAR_MAX_CM if tolerance is None else float(tolerance)
+        nums = slide_numbers(str(slides), len(self.prs.slides)) if slides is not None else \
+            range(1, len(self.prs.slides) + 1)
+        done = []
+        for n in nums:
+            sl = self.slide(n)
+            for edge in ("left", "top"):              # top after left: a move may make new pairs
+                pairs = [(a, b) for e, a, b, _ in pc.near_edges(sl, tol) if e == edge]
+                parent = {}
+
+                def root(sh):
+                    k = sh.shape_id
+                    while parent.setdefault(k, k) != k:
+                        k = parent[k]
+                    return k
+                by_id = {}
+                for a, b in pairs:
+                    by_id[a.shape_id], by_id[b.shape_id] = a, b
+                    parent[root(a)] = root(b)
+                groups = {}
+                for k, sh in by_id.items():
+                    groups.setdefault(root(sh), []).append(sh)
+                for members in groups.values():
+                    at = {sh.shape_id: (sh.left if edge == "left" else sh.top) for sh in members}
+                    fixed = [at[sh.shape_id] for sh in members if sh.is_placeholder]
+                    common = Counter(at.values()).most_common()
+                    if fixed:
+                        target = fixed[0]
+                    elif common[0][1] > 1:
+                        target = common[0][0]
+                    else:
+                        target = min(at.values())
+                    for sh in members:
+                        v = at[sh.shape_id]
+                        if v != target:
+                            self.place(n, sh.shape_id, **{edge: target / EMU_CM})
+                            done.append(f"slide {n}: {sh.name!r} {edge} edge moved "
+                                        f"{(target - v) / EMU_CM:+.2f} cm")
+        print(f"[deck] snap: {len(done)} edge(s) lined up")
+        return done
 
     def style(self, slide: int, shape, size=None, bold=None, color=None, font=None, east_asian=None) -> None:
         """Font size (pt), bold, colour and typeface of every run in a shape, table cells
@@ -1326,7 +1649,8 @@ _THEME = {"dark1": "DARK_1", "light1": "LIGHT_1", "dark2": "DARK_2", "light2": "
 
 _CHANGES = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
             "add_table", "chart", "add_chart", "add_text", "add_shape", "add_line", "order", "sections", "notes",
-            "comment", "place", "style", "restore", "remove", "fit", "fit_all")
+            "comment", "place", "align", "distribute", "match_size", "snap", "style", "restore", "remove",
+            "fit", "fit_all")
 
 
 def _all_or_nothing(fn):
@@ -1655,6 +1979,57 @@ def _refit_group(g) -> None:
     x.find("a:chExt", _NS).set("cy", str(nh))
 
 
+# Connection sites of the shapes add_shape draws, as PowerPoint numbers them (measured in
+# PowerPoint): the site facing top, left, bottom and right. A shape not listed here (a custom
+# outline, a table, a group) gets no attachment: a line to it ends at the middle of its side.
+_SITES = {"rect": (0, 1, 2, 3), "roundRect": (0, 1, 2, 3), "diamond": (0, 1, 2, 3),
+          "wedgeRectCallout": (0, 1, 2, 3), "ellipse": (0, 2, 4, 6), "triangle": (0, 1, 3, 5),
+          "rightArrow": (0, 1, 2, 3), "chevron": (0, 1, 2, 3)}
+_SIDES = ("top", "left", "bottom", "right")
+_ADJUSTED = ("triangle", "rightArrow", "chevron")      # their sites move with the adjustment handles
+
+
+def _preset(el):
+    """The preset outline of a shape whose connection sites are known, else None."""
+    g = el.find("p:spPr/a:prstGeom", _NS)
+    if g is None or g.get("prst") not in _SITES:
+        return None
+    av = g.find("a:avLst", _NS)
+    if g.get("prst") in _ADJUSTED and av is not None and len(av):
+        return None
+    return g.get("prst")
+
+
+def _site_offset(prst: str, side: str, w: float, h: float) -> tuple[float, float]:
+    """Where a side's connection site is in an unturned box of w x h, from its top left."""
+    ss = min(w, h)
+    fx = {"top": w / 2, "bottom": w / 2, "left": 0, "right": w}[side]
+    fy = {"top": 0, "bottom": h, "left": h / 2, "right": h / 2}[side]
+    if prst == "triangle" and side in ("left", "right"):
+        fx = w / 4 if side == "left" else 3 * w / 4
+    elif prst == "rightArrow" and side in ("top", "bottom"):
+        fx = w - ss / 2
+    elif prst == "chevron" and side != "right":
+        fx = (w - ss / 2) / 2 if side in ("top", "bottom") else ss / 2
+    return fx, fy
+
+
+def _span(v, n: int, what: str) -> tuple[int, int]:
+    """Grid cells "3", "1-6", 3 or [1, 6] as (first, last), counted from 1."""
+    if isinstance(v, int):
+        a = b = v
+    elif isinstance(v, (list, tuple)) and len(v) == 2:
+        a, b = (int(x) for x in v)
+    else:
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+))?\s*", str(v))
+        if not m:
+            raise EditError(f"{what} {v!r}: give one cell or a range, as \"3\" or \"1-6\"")
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+    if not 1 <= a <= b <= n:
+        raise EditError(f"{what} {v!r}: the grid has {what} 1 to {n}, first not after last")
+    return a, b
+
+
 def _copy_tree(part, package, done: dict):
     """A part from another deck, with everything it points to, as new parts of this one."""
     if id(part) in done:
@@ -1785,7 +2160,7 @@ def build(template: Path, outline: Path, out: Path, keep_slides: bool = False, f
 
 OPS = ("add_slide", "duplicate", "delete", "move", "insert_from", "paste_shapes", "text", "picture", "table",
        "add_table", "add_chart", "chart", "add_text", "add_shape", "add_line", "order", "notes", "comment", "sections",
-       "place", "restore", "style", "remove", "fit", "fit_all")
+       "place", "align", "distribute", "match_size", "snap", "restore", "style", "remove", "fit", "fit_all")
 
 
 def apply(d: Deck, steps: list[dict]) -> None:

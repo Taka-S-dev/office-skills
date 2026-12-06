@@ -67,7 +67,7 @@ rather than guessing.
    | PowerPoint: update a chart's numbers, categories or series (グラフの数値を更新); the chart keeps its look and each series its number format (a % series stays %); every row needs one value per series | `pptx_edit.py deck.pptx chart 4 --shape 4 --show`, then `--data new.csv` |
    | PowerPoint: fill a table from rows, adding or removing rows in the table's own format | `pptx_edit.py deck.pptx table 2 --shape 3 --data rows.csv [--keep-header]` |
    | PowerPoint: text that does not fit its box, shapes drawn over each other, shapes off the slide | `python <skill>/scripts/pptx_check.py deck.pptx [--render out/]` |
-   | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up, pictures without alt text | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `place` |
+   | PowerPoint: what makes a deck look untidy (見栄えをそろえて): titles moved or sized apart from the other slides of their layout, another body size, fonts and colours outside the theme, edges that almost line up, pictures without alt text | `pptx_check.py deck.pptx --consistency`; put titles back with `deck.py` `restore`, sizes with `style`, edges with `snap` |
    | PowerPoint: a deck that says a thing twice or out of order (重複・順番を確認して): a topic said again in other words, a slide whose points are already spread over others, slides left after the summary or closing slide, ①②④ or Step numbering that skips, an agenda that does not match the slides, a term used well before the slide that explains it | `python <skill>/scripts/pptx_story.py deck.pptx`; the steps are under "Duplicates and order" below |
    | PowerPoint: whether a deck's story gets its message across (伝わる構成か見て, 流れを良くして): titles read alone, titles that only name a topic, where the conclusion is, what the deck asks for, problem before solution, a summary the body does not back, slides that carry too much | `python <skill>/scripts/pptx_review.py deck.pptx [--type proposal|report|explainer]`, then follow `references/story-review.md` |
    | Set cells or formulas in Excel (shapes, charts, pivots and macros in the book stay) | `python <skill>/scripts/xlsx_set.py book.xlsx --set "売上!D6==SUM(D2:D5)"` |
@@ -158,8 +158,10 @@ the request needs instead of what one command allows.
    shape with id, kind, box in cm, font size and text, what the layout check finds (`!` lines),
    and `free:`, the largest empty area. On top, the theme's colours and fonts. Plan from this
    instead of reading the XML or guessing coordinates.
-2. Change it (below). Put new things where `free` says (`box="free"`), and colour them with
-   theme names (`"accent1"`) so they match the template.
+2. Change it (below). Put new things where `free` says (`box="free"`) or on the grid
+   (`box={"cols": "7-12"}`: the right half of the content area), line them up with `align` and
+   `distribute` instead of computing cm, and colour them with theme names (`"accent1"`) so they
+   match the template.
 3. `deck.py render new.pptx --out png/` writes `sheet.png`, every slide numbered in one picture:
    read that one image to see the whole deck. `--before old.pptx` writes `compare.png` with
    each slide as it was beside how it is now (paired by title and text, so inserted slides do
@@ -215,12 +217,17 @@ Pick the way in that fits:
 | `add_table(n, rows, box)`, `table(n, shape, rows, keep_header)` | new table in the deck's style; fill a table |
 | `add_chart(n, rows, kind, box, title, legend, legend_position, labels, x_title, y_title, gridlines)`, `chart(n, shape, rows)` | a new chart PowerPoint can edit, in the theme's colours (rows: corner + series names, then category + values); replace a chart's data |
 | `add_text(n, text, box, size, bold, color, align, font, east_asian, margin, anchor, line_spacing)` | a text box; `margin=0` lines its text up with the box edge (as a title's); `anchor` "top"/"middle"/"bottom"; a Latin-only `font` (Consolas) leaves Japanese in the theme's font; Japanese is marked ja-JP so PowerPoint keeps 、。 off a line's start |
-| `add_shape(n, kind, box, fill="light2", line=None, text=...)`, `add_line(n, start, end, color, width, arrow="end", dash)` | a shape (rect, round, oval, diamond, triangle, chevron, arrow, callout) or a line, drawn without the theme's shadow, in theme colours; a line's ends are (x, y) in cm or shapes it stays attached to |
+| `add_shape(n, kind, box, fill="light2", line=None, text=...)`, `add_line(n, start, end, color, width, arrow="end", dash)` | a shape (rect, round, oval, diamond, triangle, chevron, arrow, callout) or a line, drawn without the theme's shadow, in theme colours; a line's ends are (x, y) in cm or shapes it is attached to, at the connection point PowerPoint uses on the side facing the other end; when a shape moves (place, align, ...) its lines are redrawn to follow |
 | `order(n, shape, "front" / "back" / "forward" / "backward")` | stacking order: a background box behind the text on it |
 | `place(n, shape, box / left / top / width / height)`, `style(n, shape, size, bold, color, font)`, `remove(n, shape)`, `fit(n, shape)`, `fit_all(slides, min_size=12)` | move or resize (a shape inside a group too: positions are on the slide), restyle, delete (its animations go with it), shrink to fit |
+| `align(n, shapes, to, relative)` | line shapes up as drawn: `to` left, center, right, top, middle or bottom; `relative` "shapes" (default for two or more), "first" (the others come to it), "slide" or "area" (default for one) |
+| `distribute(n, shapes, "horizontal" / "vertical", gap=None, within=None)` | equal space between neighbours: the first and last stay, or `gap` cm apart, or spread across `within="area"` / `"slide"` |
+| `match_size(n, shapes, width=True, height=True, like=None)` | the size of the first shape (or of `like`); for pictures match one side only, or they stretch |
+| `grid(n, cols=12, rows=6, gap=0.5)`, `grid_box(n, cols, rows)` | the content area (the master's body placeholder, the same on every slide) as a grid; every `box` argument takes cells: `{"cols": "1-6"}` left half, `{"cols": "7-12", "rows": "1-3"}` top right quarter, `{"cols": "2", "grid": [3, 1]}` the middle third |
+| `snap(slides, tolerance=0.4)` | edges that almost line up (what `--consistency` lists) brought together, to the template's edge if one is among them; shapes lined up by their middles are left alone |
 | `restore(n, shape)` | a moved placeholder back to its layout's position and size |
 | `inspect(slides)`, `layouts()`, `shapes(n)`, `theme()` | the map above; layouts and their kind; shapes as data; theme colours and fonts |
-| `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text` |
+| `free_area(n)` | the largest empty rectangle `[l, t, w, h]`; pass `box="free"` to `picture`, `add_table`, `add_text`, `add_shape`, `add_chart` |
 | `check(slides, render)`, `render(out, slides, before)` | the layout check, named after the deck last saved; slide pictures, one sheet of all, before/after |
 | `story(as_data=False)` | the deck as a story and its duplicates, numbering, agenda and term-order findings (as `pptx_story.py`) |
 

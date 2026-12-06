@@ -1271,18 +1271,31 @@ def consistency(prs, slides: set[int] | None = None) -> list[str]:
     for n, slide in enumerate(prs.slides, start=1):
         if slides is not None and n not in slides:
             continue
-        boxes = [(sh.name, sh.left, sh.top, sh.width, sh.height) for sh in slide.shapes
-                 if sh.left is not None and sh.width is not None and sh.width > 360000 and not _hidden(sh)]
-        seen = set()
-        for i, a in enumerate(boxes):
-            for b in boxes[i + 1:]:
-                for edge, va, vb in (("left", a[1], b[1]), ("top", a[2], b[2])):
-                    gap = abs(va - vb) / 360000
-                    key = (edge, frozenset((a[0], b[0])))
-                    if NEAR_MIN_CM < gap < NEAR_MAX_CM and key not in seen:
-                        seen.add(key)
-                        out.append(f"Slide {n}: {a[0]!r} and {b[0]!r} {edge} edges differ by {gap:.2f} cm "
-                                   "(almost aligned)")
+        for edge, a, b, gap in near_edges(slide):
+            out.append(f"Slide {n}: {a.name!r} and {b.name!r} {edge} edges differ by {gap:.2f} cm "
+                       "(almost aligned)")
+    return out
+
+
+def near_edges(slide, tolerance: float = NEAR_MAX_CM) -> list:
+    """(edge, shape, shape, cm apart) for left and top edges that almost line up. A pair lined
+    up another way (by their middles or their other edges, as shapes of two sizes are) is not
+    listed: moving one edge onto the other would undo that."""
+    shapes = [sh for sh in slide.shapes if sh.left is not None and sh.width is not None and sh.width > 360000
+              and not _hidden(sh) and sh._element.tag != f"{{{_NS['p']}}}cxnSp"]
+    near = NEAR_MIN_CM * 360000
+    out = []
+    for i, a in enumerate(shapes):
+        for b in shapes[i + 1:]:
+            for edge, k in (("left", 0), ("top", 1)):
+                pa, sa = (a.left, a.width) if k == 0 else (a.top, a.height)
+                pb, sb = (b.left, b.width) if k == 0 else (b.top, b.height)
+                gap = abs(pa - pb) / 360000
+                if not NEAR_MIN_CM < gap < tolerance:
+                    continue
+                if abs((pa + sa / 2) - (pb + sb / 2)) <= near or abs((pa + sa) - (pb + sb)) <= near:
+                    continue
+                out.append((edge, a, b, gap))
     return out
 
 
